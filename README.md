@@ -1,93 +1,546 @@
-# benchmark-catalog-back
+# Benchmark Catalog Back — Developer & DevOps Guide
+
+## Quick Start
 
 
+```bash
+# Install dependencies
+npm install
 
-## Getting started
+# Start local PostgreSQL
+docker compose --env-file local/.env -f local/docker-compose.yml up -d
 
-To make it easy for you to get started with GitLab, here's a list of recommended next steps.
+# Create/apply a local migration
+npx prisma migrate dev --name migration_name
 
-Already a pro? Just edit this README.md and make it your own. Want to make it easy? [Use the template at the bottom](#editing-this-readme)!
+# Generate Prisma Client
+npx prisma generate
 
-## Add your files
+# Run app in watch mode
+npm run start:dev
 
-* [Create](https://docs.gitlab.com/user/project/repository/web_editor/#create-a-file) or [upload](https://docs.gitlab.com/user/project/repository/web_editor/#upload-a-file) files
-* [Add files using the command line](https://docs.gitlab.com/topics/git/add_files/#add-files-to-a-git-repository) or push an existing Git repository with the following command:
+# Build app
+npm run build
 
+# Open Prisma Studio
+npx prisma studio
+
+# Apply migrations in deployment pipeline
+npx prisma migrate deploy
 ```
-cd existing_repo
-git remote add origin https://git.sberdevices.ru/rndbtoc/benchmark-catalog/benchmark-catalog-back.git
-git branch -M main
-git push -uf origin main
+
+## 1. Project status
+
+Current backend stack:
+
+- NestJS 11
+- PostgreSQL
+- Prisma 7 with PostgreSQL driver adapter
+- JWT access-token authentication
+- Users module with repository layer
+- Local PostgreSQL via Docker Compose
+
+Current API prefix:
+
+```text
+/api
 ```
 
-## Integrate with your tools
+Swagger is mounted at:
 
-* [Set up project integrations](https://git.sberdevices.ru/rndbtoc/benchmark-catalog/benchmark-catalog-back/-/settings/integrations)
+```text
+/api
+```
 
-## Collaborate with your team
+Current startup flow:
 
-* [Invite team members and collaborators](https://docs.gitlab.com/user/project/members/)
-* [Create a new merge request](https://docs.gitlab.com/user/project/merge_requests/creating_merge_requests/)
-* [Automatically close issues from merge requests](https://docs.gitlab.com/user/project/issues/managing_issues/#closing-issues-automatically)
-* [Enable merge request approvals](https://docs.gitlab.com/user/project/merge_requests/approvals/)
-* [Set auto-merge](https://docs.gitlab.com/user/project/merge_requests/auto_merge/)
+1. NestJS starts.
+2. Prisma connects to PostgreSQL.
+3. `AdminSeeder` checks whether the development superuser exists.
+4. If the superuser is missing and `NODE_ENV=dev`, the user is created from environment variables.
 
-## Test and Deploy
+---
 
-Use the built-in continuous integration in GitLab.
+## 2. Current architecture
 
-* [Get started with GitLab CI/CD](https://docs.gitlab.com/ci/quick_start/)
-* [Analyze your code for known vulnerabilities with Static Application Security Testing (SAST)](https://docs.gitlab.com/user/application_security/sast/)
-* [Deploy to Kubernetes, Amazon EC2, or Amazon ECS using Auto Deploy](https://docs.gitlab.com/topics/autodevops/requirements/)
-* [Use pull-based deployments for improved Kubernetes management](https://docs.gitlab.com/user/clusters/agent/)
-* [Set up protected environments](https://docs.gitlab.com/ci/environments/protected_environments/)
+### 2.1 Modules
 
-***
+```text
+src/
+  auth/
+  users/
+  prisma/
+  configs/
+  common/
+```
 
-# Editing this README
+### 2.2 Data access pattern
 
-When you're ready to make this README your own, just edit this file and use the handy template below (or feel free to structure it however you want - this is just a starting point!). Thanks to [makeareadme.com](https://www.makeareadme.com/) for this template.
+The Users module uses:
 
-## Suggestions for a good README
+```text
+Controller → Service → Repository → PrismaService → PostgreSQL
+```
 
-Every project is different, so consider which of these sections apply to yours. The sections used in the template are suggestions for most open source projects. Also keep in mind that while a README can be too long and detailed, too long is better than too short. If you think your README is too long, consider utilizing another form of documentation rather than cutting out information.
+This structure is intentional:
 
-## Name
-Choose a self-explaining name for your project.
+- Controllers handle HTTP.
+- Services contain business logic.
+- Repositories contain database queries.
+- PrismaService owns the Prisma Client connection.
 
-## Description
-Let people know what your project can do specifically. Provide context and add a link to any reference visitors might be unfamiliar with. A list of Features or a Background subsection can also be added here. If there are alternatives to your project, this is a good place to list differentiating factors.
+### 2.3 Repository abstraction
 
-## Badges
-On some READMEs, you may see small images that convey metadata, such as whether or not all the tests are passing for the project. You can use Shields to add some to your README. Many services also have instructions for adding a badge.
+The project uses an abstract repository class:
 
-## Visuals
-Depending on what you are making, it can be a good idea to include screenshots or even a video (you'll frequently see GIFs rather than actual videos). Tools like ttygif can help, but check out Asciinema for a more sophisticated method.
+```ts
+export abstract class IUsersRepository {}
+```
 
-## Installation
-Within a particular ecosystem, there may be a common way of installing things, such as using Yarn, NuGet, or Homebrew. However, consider the possibility that whoever is reading your README is a novice and would like more guidance. Listing specific steps helps remove ambiguity and gets people to using your project as quickly as possible. If it only runs in a specific context like a particular programming language version or operating system or has dependencies that have to be installed manually, also add a Requirements subsection.
+It is registered as a Nest provider and implemented by `UsersRepository`.
 
-## Usage
-Use examples liberally, and show the expected output if you can. It's helpful to have inline the smallest example of usage that you can demonstrate, while providing links to more sophisticated examples if they are too long to reasonably include in the README.
+This keeps the service layer independent from Prisma-specific query code.
 
-## Support
-Tell people where they can go to for help. It can be any combination of an issue tracker, a chat room, an email address, etc.
+---
 
-## Roadmap
-If you have ideas for releases in the future, it is a good idea to list them in the README.
+## 3. Requirements
 
-## Contributing
-State if you are open to contributions and what your requirements are for accepting them.
+Recommended local environment:
 
-For people who want to make changes to your project, it's helpful to have some documentation on how to get started. Perhaps there is a script that they should run or some environment variables that they need to set. Make these steps explicit. These instructions could also be useful to your future self.
+- Node.js 22 LTS or 24 LTS
+- npm
+- Docker
+- Docker Compose
 
-You can also document commands to lint the code or run tests. These steps help to ensure high code quality and reduce the likelihood that the changes inadvertently break something. Having instructions for running tests is especially helpful if it requires external setup, such as starting a Selenium server for testing in a browser.
+The project has already been tested locally with PostgreSQL running in Docker.
 
-## Authors and acknowledgment
-Show your appreciation to those who have contributed to the project.
+---
 
-## License
-For open source projects, say how it is licensed.
+## 4. Environment variables
 
-## Project status
-If you have run out of energy or time for your project, put a note at the top of the README saying that development has slowed down or stopped completely. Someone may choose to fork your project or volunteer to step in as a maintainer or owner, allowing your project to keep going. You can also make an explicit request for maintainers.
+### 4.1 Root `.env`
+
+Create a root `.env` file in the project root.
+
+Recommended local example:
+
+```env
+DB_NAME=benchmark_catalog
+DB_USER=admin
+DB_PWD=12345
+DB_HOST=localhost
+DB_PORT=5432
+
+DB_URL="postgresql://admin:12345@localhost:5432/benchmark_catalog?schema=public"
+
+NODE_ENV=dev
+
+JWT_ACCESS_SECRET=replace_me_with_a_long_random_secret
+JWT_ACCESS_EXPIRE=7d
+
+ADMIN_LOGIN=admin
+ADMIN_PASSWORD=Admin12345!
+```
+
+### 4.2 Variables currently not needed
+
+These values are not required in the current access-token-only implementation:
+
+```env
+JWT_REFRESH_SECRET=
+JWT_REFRESH_EXPIRE=
+ADMIN_EMAIL=
+```
+
+They may be added back later when refresh-token support is implemented or if the user model is extended.
+
+---
+
+## 5. Local PostgreSQL
+
+The local Docker Compose file is located at:
+
+```text
+local/docker-compose.yml
+```
+
+### 5.1 Start database
+
+```bash
+docker compose --env-file local/.env -f local/docker-compose.yml up -d
+```
+
+### 5.2 Stop database
+
+```bash
+docker compose --env-file local/.env -f local/docker-compose.yml down
+```
+
+### 5.3 View logs
+
+```bash
+docker compose --env-file local/.env -f local/docker-compose.yml logs -f db
+```
+
+### 5.4 Current local database settings
+
+```text
+Database: benchmark_catalog
+User: admin
+Port: 5432
+Host from local NestJS process: localhost
+```
+
+---
+
+## 6. Install dependencies
+
+```bash
+npm install
+```
+
+The project has:
+
+```json
+"postinstall": "prisma generate"
+```
+
+So Prisma Client generation runs automatically after normal dependency installation.
+
+---
+
+## 7. Prisma workflow
+
+### 7.1 Schema location
+
+```text
+prisma/schema.prisma
+```
+
+### 7.2 Prisma config
+
+```text
+prisma.config.ts
+```
+
+The project uses:
+
+- `prisma-client`
+- generated client output in `src/generated/prisma`
+- CommonJS module format for compatibility with the current NestJS build setup
+
+### 7.3 Generate Prisma Client manually
+
+Run this after schema changes when needed:
+
+```bash
+npx prisma generate
+```
+
+### 7.4 Create and apply a development migration
+
+Use this only for local development:
+
+```bash
+npx prisma migrate dev --name migration_name
+```
+
+Example:
+
+```bash
+npx prisma migrate dev --name create_users
+```
+
+### 7.5 Apply migrations in CI / production-like environments
+
+Use:
+
+```bash
+npx prisma migrate deploy
+```
+
+This should be part of the deployment pipeline, not a manual developer habit for local feature work.
+
+### 7.6 Open Prisma Studio
+
+```bash
+npx prisma studio
+```
+
+---
+
+## 8. Recommended npm scripts
+
+Current scripts are valid, but the following additions are recommended for developer and CI convenience:
+
+```json
+{
+  "scripts": {
+    "build": "nest build",
+    "prebuild": "prisma generate",
+    "postinstall": "prisma generate",
+
+    "start": "nest start",
+    "start:dev": "nest start --watch",
+    "start:debug": "nest start --debug --watch",
+    "start:prod": "node dist/main",
+
+    "db:up": "docker compose --env-file local/.env -f local/docker-compose.yml up -d",
+    "db:down": "docker compose --env-file local/.env -f local/docker-compose.yml down",
+    "db:logs": "docker compose --env-file local/.env -f local/docker-compose.yml logs -f db",
+
+    "prisma:generate": "prisma generate",
+    "prisma:migrate:dev": "prisma migrate dev",
+    "prisma:migrate:deploy": "prisma migrate deploy",
+    "prisma:studio": "prisma studio",
+
+    "format": "prettier --write \"src/**/*.ts\" \"test/**/*.ts\"",
+    "lint": "eslint \"{src,apps,libs,test}/**/*.ts\"",
+    "lint:fix": "eslint \"{src,apps,libs,test}/**/*.ts\" --fix",
+
+    "test": "jest",
+    "test:watch": "jest --watch",
+    "test:cov": "jest --coverage",
+    "test:debug": "node --inspect-brk -r tsconfig-paths/register -r ts-node/register node_modules/.bin/jest --runInBand",
+    "test:e2e": "jest --config ./test/jest-e2e.json"
+  }
+}
+```
+
+### Why `prebuild` is useful
+
+`prebuild` makes sure the generated Prisma Client exists before a production build or CI build.
+
+---
+
+## 9. Run the project locally
+
+### 9.1 Typical first launch
+
+```bash
+npm install
+docker compose --env-file local/.env -f local/docker-compose.yml up -d
+npx prisma migrate dev
+npm run start:dev
+```
+
+### 9.2 Expected successful startup logs
+
+A healthy startup currently looks similar to:
+
+```text
+Prisma connected to PostgreSQL
+UsersModule dependencies initialized
+AuthModule dependencies initialized
+Nest application successfully started
+```
+
+On the first development start, the app may also create the superuser:
+
+```text
+Seeded SuperUser: admin
+```
+
+On later starts:
+
+```text
+SuperUser "admin" already exists, seed skipped
+```
+
+---
+
+## 10. Authentication
+
+### 10.1 Current auth mode
+
+Current MVP implementation uses:
+
+```text
+JWT Access Token only
+```
+
+Refresh token support is intentionally not active yet.
+
+### 10.2 Login
+
+```http
+POST /api/auth/login
+```
+
+Body:
+
+```json
+{
+  "username": "admin",
+  "password": "Admin12345!"
+}
+```
+
+Response:
+
+```json
+{
+  "access_token": "..."
+}
+```
+
+### 10.3 Register
+
+```http
+POST /api/auth/register
+```
+
+Current accepted body:
+
+```json
+{
+  "username": "user_1",
+  "password": "Str0ngP@ssw0rd!"
+}
+```
+
+Response:
+
+```json
+{
+  "access_token": "..."
+}
+```
+
+### 10.4 Using access token
+
+Protected endpoints require:
+
+```http
+Authorization: Bearer <access_token>
+```
+
+---
+
+## 11. Users API
+
+### 11.1 Create user
+
+```http
+POST /api/users
+```
+
+Body:
+
+```json
+{
+  "username": "example_user",
+  "password": "Str0ngP@ssw0rd!"
+}
+```
+
+### 11.2 Get users list
+
+```http
+GET /api/users?page=1&limit=10
+```
+
+Search example:
+
+```http
+GET /api/users?page=1&limit=10&search=admin
+```
+
+Sort example:
+
+```http
+GET /api/users?page=1&limit=10&sortColumn=createdAt&sortDirection=DESC
+```
+
+Supported sort columns in the current repository:
+
+```text
+createdAt
+username
+role
+```
+
+### 11.3 Get user by ID
+
+```http
+GET /api/users/:id
+```
+
+### 11.4 Update user
+
+```http
+PATCH /api/users/:id
+```
+
+Body:
+
+```json
+{
+  "username": "renamed_user"
+}
+```
+
+or:
+
+```json
+{
+  "password": "NewStr0ngP@ssw0rd!"
+}
+```
+
+### 11.5 Delete user
+
+```http
+DELETE /api/users/:id
+```
+
+---
+
+## 12. Postman testing
+
+A ready Postman collection and environment were prepared separately.
+
+Recommended execution order:
+
+1. Login seeded admin
+2. Create test user
+3. Get users with search and pagination
+4. Get user by id
+5. Patch user
+6. Delete user
+7. Verify deleted user returns 404
+8. Run negative auth checks
+
+Before running, set the Postman environment variable:
+
+```text
+admin_password
+```
+
+to the value of your local `ADMIN_PASSWORD`.
+
+---
+
+## 14. Git hygiene
+
+Recommended `.gitignore` entries:
+
+```gitignore
+node_modules/
+dist/
+.env
+*.tsbuildinfo
+/src/generated/prisma/
+.DS_Store
+```
+
+Keep tracked:
+
+```text
+prisma/schema.prisma
+prisma/migrations/
+prisma.config.ts
+```
+
+---
+
