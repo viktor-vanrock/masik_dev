@@ -1,7 +1,10 @@
 import { PaginationDto } from '@/common/dtos/paginationDto.dto';
 import { InfiniteDataResponseType } from '@/common/types/infiniteDataResponse.type';
-import { MetricDefinition } from '@/generated/prisma/client';
+
+import { MetricDefinition, MetricPriorityLookup, MetricDirectionLookup, Model, MetricResult } from '@/generated/prisma/client';
 import { CreateMetricDefinitionDto } from '../dto/create-metric-definition.dto';
+import { CreateMetricResultDto } from '../dto/create-metric-result.dto';
+import { CreateModelDto } from '../dto/create-model.dto';
 import { UpdateMetricDefinitionDto } from '../dto/update-metric-definition.dto';
 
 export abstract class IMetricsRepository {
@@ -27,4 +30,20 @@ export abstract class IMetricsRepository {
   abstract existsPriority(priorityId: string): Promise<boolean>;
 
   abstract existsDirection(directionId: string): Promise<boolean>;
+
+  abstract findAllPriorities(): Promise<MetricPriorityLookup[]>;
+
+  abstract findAllDirections(): Promise<MetricDirectionLookup[]>;
+
+  abstract ensureDefaultLookups(): Promise<void>;
+
+  abstract createModel(data: CreateModelDto): Promise<Model>;
+
+  abstract findAllModels(): Promise<Model[]>;
+
+  abstract findModelById(id: string): Promise<Nullable<Model>>;
+
+  abstract createMetricResult(data: CreateMetricResultDto): Promise<MetricResult>;
+
+  abstract findMetricResultsByTestId(testId: string): Promise<MetricResult[]>;
 }

@@ -5,6 +5,7 @@ import { AppController } from '@/app.controller';
 import { AppService } from '@/app.service';
 import { AuthModule } from '@/auth/auth.module';
 import { JwtAuthGuard } from '@/auth/jwt/jwt-auth.guard';
+import { CatalogModule } from '@/catalog/catalog.module';
 import { RolesGuard } from '@/common/guards/roles.guard';
 import adminConfig from '@/configs/admin.config';
 import configuration from '@/configs/configuration';
@@ -29,6 +30,7 @@ import { UsersModule } from '@/users/users.module';
     UsersModule,
     AuthModule,
     PrismaModule,
+    CatalogModule,
     MetricsModule,
   ],
   controllers: [AppController],

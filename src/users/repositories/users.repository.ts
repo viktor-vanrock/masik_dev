@@ -26,6 +26,7 @@ export class UsersRepository implements IUsersRepository {
       data: {
         username: userData.username,
         password: userData.password,
+        email: userData.email,
         role: userData.role,
       },
     });
