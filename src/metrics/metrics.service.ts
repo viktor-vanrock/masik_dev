@@ -5,22 +5,29 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  OnModuleInit,
 } from '@nestjs/common';
 import { PaginationDto } from '@/common/dtos/paginationDto.dto';
 import { InfiniteDataResponseType } from '@/common/types/infiniteDataResponse.type';
 import { MetricDefinition, Prisma } from '@/generated/prisma/client';
 import { CreateMetricDefinitionDto } from './dto/create-metric-definition.dto';
+import { CreateMetricResultDto } from './dto/create-metric-result.dto';
+import { CreateModelDto } from './dto/create-model.dto';
 import { UpdateMetricDefinitionDto } from './dto/update-metric-definition.dto';
 import { IMetricsRepository } from './repositories/metrics.repository.interface';
 
 @Injectable()
-export class MetricsService {
+export class MetricsService implements OnModuleInit {
   private readonly logger = new Logger(MetricsService.name);
 
   constructor(
     @Inject(IMetricsRepository)
     private readonly metricsRepository: IMetricsRepository
   ) {}
+
+  async onModuleInit() {
+    await this.metricsRepository.ensureDefaultLookups();
+  }
 
   async createMetric(
     metricData: CreateMetricDefinitionDto
@@ -187,6 +194,38 @@ export class MetricsService {
       }
       throw error;
     }
+  }
+
+  async findAllPriorities() {
+    return await this.metricsRepository.findAllPriorities();
+  }
+
+  async findAllDirections() {
+    return await this.metricsRepository.findAllDirections();
+  }
+
+  async createModel(data: CreateModelDto) {
+    return this.metricsRepository.createModel(data);
+  }
+
+  async findAllModels() {
+    return await this.metricsRepository.findAllModels();
+  }
+
+  async createMetricResult(data: CreateMetricResultDto) {
+    const model = await this.metricsRepository.findModelById(data.modelId);
+
+    if (!model) {
+      throw new NotFoundException(`Model with id "${data.modelId}" was not found`);
+    }
+
+    await this.findMetricById(data.metricId);
+
+    return this.metricsRepository.createMetricResult(data);
+  }
+
+  async findMetricResultsByTestId(testId: string) {
+    return await this.metricsRepository.findMetricResultsByTestId(testId);
   }
 
   // ------------------------------------------------------------------

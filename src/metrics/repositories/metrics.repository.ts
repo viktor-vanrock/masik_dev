@@ -1,10 +1,12 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { PaginationDto } from '@/common/dtos/paginationDto.dto';
 import { SortDirection } from '@/common/enums/sortDirection.enum';
 import { InfiniteDataResponseType } from '@/common/types/infiniteDataResponse.type';
 import { MetricDefinition, Prisma } from '@/generated/prisma/client';
 import { PrismaService } from '@/prisma/prisma.service';
 import { CreateMetricDefinitionDto } from '../dto/create-metric-definition.dto';
+import { CreateMetricResultDto } from '../dto/create-metric-result.dto';
+import { CreateModelDto } from '../dto/create-model.dto';
 import { UpdateMetricDefinitionDto } from '../dto/update-metric-definition.dto';
 import { IMetricsRepository } from './metrics.repository.interface';
 
@@ -164,6 +166,215 @@ export class MetricsRepository implements IMetricsRepository {
     });
 
     return !!found;
+  }
+
+  async findAllPriorities() {
+    return this.prisma.metricPriorityLookup.findMany({
+      orderBy: { name: 'asc' },
+    });
+  }
+
+  async findAllDirections() {
+    return this.prisma.metricDirectionLookup.findMany({
+      orderBy: { name: 'asc' },
+    });
+  }
+
+  async ensureDefaultLookups(): Promise<void> {
+    await this.prisma.metricPriorityLookup.upsert({
+      where: { code: 'primary' },
+      update: {},
+      create: {
+        code: 'primary',
+        name: 'Primary',
+        description: 'Primary metric',
+      },
+    });
+
+    await this.prisma.metricPriorityLookup.upsert({
+      where: { code: 'secondary' },
+      update: {},
+      create: {
+        code: 'secondary',
+        name: 'Secondary',
+        description: 'Secondary metric',
+      },
+    });
+
+    await this.prisma.metricDirectionLookup.upsert({
+      where: { code: 'higher_is_better' },
+      update: {},
+      create: {
+        code: 'higher_is_better',
+        name: 'Higher is better',
+        description: 'Higher metric value is better',
+      },
+    });
+
+    await this.prisma.metricDirectionLookup.upsert({
+      where: { code: 'lower_is_better' },
+      update: {},
+      create: {
+        code: 'lower_is_better',
+        name: 'Lower is better',
+        description: 'Lower metric value is better',
+      },
+    });
+  }
+
+  async createModel(data: CreateModelDto) {
+    return this.prisma.model.upsert({
+      where: { id: data.id },
+      create: {
+        id: data.id,
+        name: data.name,
+        provider: data.provider,
+        isOpenSource: data.isOpenSource ?? false,
+      },
+      update: {
+        name: data.name,
+        provider: data.provider,
+        isOpenSource: data.isOpenSource ?? false,
+      },
+    });
+  }
+
+  async findAllModels() {
+    return this.prisma.model.findMany({
+      orderBy: { name: 'asc' },
+    });
+  }
+
+  async findModelById(id: string) {
+    return this.prisma.model.findUnique({
+      where: { id },
+    });
+  }
+
+  async createMetricResult(data: CreateMetricResultDto) {
+    this.logger.debug(
+      `Creating metric result: testId="${data.testId}", metricId="${data.metricId}", modelId="${data.modelId}"`
+    );
+
+    const test = await this.prisma.benchmarkTest.findFirst({
+      where: {
+        id: data.testId,
+        deletedAt: null,
+        benchmark: {
+          deletedAt: null,
+        },
+      },
+      select: {
+        id: true,
+        benchmarkId: true,
+      },
+    });
+
+    if (!test) {
+      this.logger.warn(
+        `Cannot create metric result: benchmark test id="${data.testId}" was not found or was deleted`
+      );
+
+      throw new NotFoundException(
+        `Benchmark test with id "${data.testId}" was not found`
+      );
+    }
+
+    if (data.subsetId) {
+      const subset = await this.prisma.datasetSubset.findFirst({
+        where: {
+          id: data.subsetId,
+          testId: data.testId,
+        },
+        select: {
+          id: true,
+        },
+      });
+
+      if (!subset) {
+        this.logger.warn(
+          `Cannot create metric result: subset id="${data.subsetId}" was not found for test id="${data.testId}"`
+        );
+
+        throw new NotFoundException(
+          `Dataset subset with id "${data.subsetId}" was not found for benchmark test "${data.testId}"`
+        );
+      }
+    }
+
+    const result = await this.prisma.metricResult.create({
+      data: {
+        benchmark: {
+          connect: {
+            id: test.benchmarkId,
+          },
+        },
+        test: {
+          connect: {
+            id: data.testId,
+          },
+        },
+        subset: data.subsetId
+          ? {
+            connect: {
+              id: data.subsetId,
+            },
+          }
+          : undefined,
+        metric: {
+          connect: {
+            id: data.metricId,
+          },
+        },
+        model: {
+          connect: {
+            id: data.modelId,
+          },
+        },
+        value: data.value,
+        rawValue: data.rawValue,
+        obtainedAt: data.obtainedAt ? new Date(data.obtainedAt) : new Date(),
+        importSource: data.importSource,
+        metadata: (data.metadata ?? {}) as Prisma.InputJsonValue,
+      },
+      include: {
+        metric: true,
+        model: true,
+        test: true,
+      },
+    });
+
+    await this.prisma.benchmarkTestMetric.upsert({
+      where: {
+        testId_metricId: {
+          testId: data.testId,
+          metricId: data.metricId,
+        },
+      },
+      update: {},
+      create: {
+        testId: data.testId,
+        metricId: data.metricId,
+        sortOrder: 0,
+      },
+    });
+
+    this.logger.log(
+      `Metric result created: testId="${data.testId}", metricId="${data.metricId}", modelId="${data.modelId}"`
+    );
+
+    return result;
+  }
+
+  async findMetricResultsByTestId(testId: string) {
+    return this.prisma.metricResult.findMany({
+      where: { testId },
+      orderBy: { obtainedAt: 'desc' },
+      include: {
+        metric: true,
+        model: true,
+      },
+    });
   }
 
   private toPrismaWriteInput(

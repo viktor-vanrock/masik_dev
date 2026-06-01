@@ -20,10 +20,10 @@ export class AdminSeeder implements OnModuleInit {
       return;
     }
 
-    const { username, password } =
+    const { username, password, email } =
       this.configService.getOrThrow<AdminUserEnvType>('admin');
 
-    if (!username || !password) {
+    if (!username || !password || !email) {
       this.logger.warn(
         'Admin seed skipped: ADMIN_USERNAME or ADMIN_PASSWORD env not set'
       );
@@ -45,6 +45,7 @@ export class AdminSeeder implements OnModuleInit {
 
       await this.usersService.createUser({
         username,
+        email,
         password,
         role: Role.SuperUser,
       });

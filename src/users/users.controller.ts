@@ -11,10 +11,12 @@ import {
   Post,
   Query,
 } from '@nestjs/common';
-import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
+import { ApiBearerAuth, ApiResponse, ApiTags } from '@nestjs/swagger';
+import { CurrentUser } from '@/common/decorators/currentUser.decorator';
 import { Roles } from '@/common/decorators/role.decorator';
 import { PaginationDto } from '@/common/dtos/paginationDto.dto';
 import { Role } from '@/common/enums/role.enum';
+import { type RequestUser } from '@/common/types/request.type';
 import { CreateUserDto } from './dto/createUserDto.dto';
 import { UpdateUserDto } from './dto/updateUserDto.dto';
 import { UsersService } from './users.service';
@@ -29,6 +31,12 @@ export class UsersController {
   @Post()
   async createUser(@Body() body: CreateUserDto) {
     return await this.usersService.createUser(body);
+  }
+
+  @Get('profile')
+  @ApiResponse({ status: 200 })
+  async getProfile(@CurrentUser() user: RequestUser) {
+    return await this.usersService.findUserById(user.id);
   }
 
   @Roles(Role.SuperUser)

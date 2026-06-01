@@ -11,11 +11,13 @@ import {
   Post,
   Query,
 } from '@nestjs/common';
-import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
+import { ApiBearerAuth, ApiCreatedResponse, ApiOkResponse, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Roles } from '@/common/decorators/role.decorator';
 import { PaginationDto } from '@/common/dtos/paginationDto.dto';
 import { Role } from '@/common/enums/role.enum';
 import { CreateMetricDefinitionDto } from './dto/create-metric-definition.dto';
+import { CreateMetricResultDto } from './dto/create-metric-result.dto';
+import { CreateModelDto } from './dto/create-model.dto';
 import { UpdateMetricDefinitionDto } from './dto/update-metric-definition.dto';
 import { MetricsService } from './metrics.service';
 
@@ -55,5 +57,44 @@ export class MetricsController {
   @HttpCode(HttpStatus.NO_CONTENT)
   async deleteMetricById(@Param('id', new ParseUUIDPipe()) id: string) {
     return await this.metricsService.deleteMetricById(id);
+  }
+
+  @Get('lookups/priorities')
+  @ApiOperation({ summary: 'Get metric priority lookups' })
+  findAllPriorities() {
+    return this.metricsService.findAllPriorities();
+  }
+
+  @Get('lookups/directions')
+  @ApiOperation({ summary: 'Get metric direction lookups' })
+  findAllDirections() {
+    return this.metricsService.findAllDirections();
+  }
+
+  @Post('models')
+  @ApiOperation({ summary: 'Create or update model used in benchmark results' })
+  @ApiCreatedResponse({ description: 'Model created or updated' })
+  createModel(@Body() body: CreateModelDto) {
+    return this.metricsService.createModel(body);
+  }
+
+  @Get('models')
+  @ApiOperation({ summary: 'Get all models' })
+  @ApiOkResponse({ description: 'Models list' })
+  findAllModels() {
+    return this.metricsService.findAllModels();
+  }
+
+  @Post('results')
+  @ApiOperation({ summary: 'Create metric result for model/test/subset' })
+  @ApiCreatedResponse({ description: 'Metric result created' })
+  createMetricResult(@Body() body: CreateMetricResultDto) {
+    return this.metricsService.createMetricResult(body);
+  }
+
+  @Get('tests/:testId/results')
+  @ApiOperation({ summary: 'Get metric results by benchmark test id' })
+  findMetricResultsByTestId(@Param('testId') testId: string) {
+    return this.metricsService.findMetricResultsByTestId(testId);
   }
 }

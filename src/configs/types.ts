@@ -8,6 +8,7 @@ export type EnvType = {
 
 export type AdminUserEnvType = {
   username: string;
+  email: string;
   password: string;
 };
 
