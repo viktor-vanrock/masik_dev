@@ -38,21 +38,15 @@ get_version:
 build:
   extends: .build_static
   tags:
-    - d-rndml-build
+    - kube-stage
   image: registry.sberdevices.ru/rndml/devops/dockerfiles/nodejs-runtime-24:24.13
+  variables:
+    NPM_REGISTRY: ""
   rules:
     - !reference [.rules, rules_main]
-  script:
-    - |
-      if [[ $NPM_REGISTRY != "" ]]; then
-        npm config set registry $NPM_REGISTRY
-        echo "SET registry - $NPM_REGISTRY"
-      fi
-    - export NODE_OPTIONS="--max-old-space-size=8192"
-    # --ignore-scripts: postinstall (prisma generate) отдельно, стабильнее на CI
-    - npm ci --ignore-scripts
-    - npx prisma generate
-    - npm run build
+  before_script:
+    # .npmrc проекта тоже указывает на Nexus — на kube-stage недоступен
+    - test -f .npmrc && mv .npmrc .npmrc.bak
 
 check_lint:
   stage: test
