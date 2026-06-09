@@ -1,5 +1,4 @@
-node_modules
-dist
+# node_modules и dist приходят из артефактов CI build job
 .git
 .env
 .env.*

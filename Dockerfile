@@ -4,6 +4,4 @@ WORKDIR /app
 
 COPY . .
 
-RUN npm update -g
-
 CMD ["sh", "-c", "npm run prisma:migrate:deploy && npm run start:prod"]
