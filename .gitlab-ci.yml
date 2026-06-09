@@ -5,6 +5,12 @@ include:
       - '.deploy.yml'
   - '.deploy.yml'
 
+variables:
+  NPM_REGISTRY: https://nexus.sberdevices.ru/repository/npm-proxy/
+  # postinstall → prisma generate требует DB_URL (prisma.config.ts), но к БД не подключается.
+  # Реальный DB_URL подставляется из Vault при деплое.
+  DB_URL: "postgresql://build:build@localhost:5432/build?schema=public"
+
 cache:
   key: ${CI_COMMIT_REF_SLUG}
   paths:
@@ -24,55 +30,34 @@ stages:
     - if: $CI_COMMIT_BRANCH == 'main'
 
 get_version:
-  stage: prepare
-  tags:
-    - d-rndml-build
   extends: .version
   rules:
     - !reference [.rules, rules_main]
 
 build:
-  stage: build
   extends: .build_static
-  tags:
-    - kube-stage
   image: registry.sberdevices.ru/rndml/devops/dockerfiles/nodejs-runtime-24:24.13
   rules:
     - !reference [.rules, rules_main]
-  variables:
-    NPM_REGISTRY: https://nexus.sberdevices.ru/repository/npm-proxy/
-  artifacts:
-    paths:
-      - dist/
-      - node_modules/
-  cache:
-    key: ${CI_COMMIT_REF_SLUG}
-    paths:
-      - node_modules/
 
 check_lint:
   stage: test
   extends: .linter
-  rules:
-    - !reference [.rules, rules_main]
-  image: registry.sberdevices.ru/rndml/devops/dockerfiles/nodejs-runtime-24:24.13
-  dependencies:
-    - build
-  variables:
-    NPM_REGISTRY: https://nexus.sberdevices.ru/repository/npm-proxy/
-  tags:
-    - d-rndml-build
-  allow_failure: true
-
-check_test:
-  stage: test
-  tags:
-    - p-rndml-build
   image: registry.sberdevices.ru/rndml/devops/dockerfiles/nodejs-runtime-24:24.13
   dependencies:
     - build
   script:
-    - npm ci
+    - npm run lint
+  rules:
+    - !reference [.rules, rules_main]
+  allow_failure: true
+
+check_test:
+  stage: test
+  image: registry.sberdevices.ru/rndml/devops/dockerfiles/nodejs-runtime-24:24.13
+  dependencies:
+    - build
+  script:
     - npm run test -- --passWithNoTests
   rules:
     - !reference [.rules, rules_main]
@@ -80,11 +65,9 @@ check_test:
 
 docker_kaniko:
   stage: pack
+  extends: .kaniko
   dependencies:
     - get_version
     - build
-  extends: .kaniko
-  tags:
-    - kube-stage
   rules:
     - !reference [.rules, rules_main]
