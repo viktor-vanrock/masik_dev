@@ -35,7 +35,7 @@ build:
   stage: build
   extends: .build_static
   tags:
-    - d-rndml-build
+    - kube-stage
   image: registry.sberdevices.ru/rndml/devops/dockerfiles/nodejs-runtime-24:24.13
   rules:
     - !reference [.rules, rules_main]
