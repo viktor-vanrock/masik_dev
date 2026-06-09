@@ -6,7 +6,8 @@ include:
   - '.deploy.yml'
 
 variables:
-  NPM_REGISTRY: https://nexus.sberdevices.ru/repository/npm-proxy/
+  # как в .npmrc проекта (npm-proxy может отдавать другой индекс и ломать npm ci)
+  NPM_REGISTRY: https://nexus.sberdevices.ru/repository/Npm/
   # postinstall → prisma generate требует DB_URL (prisma.config.ts), но к БД не подключается.
   # Реальный DB_URL подставляется из Vault при деплое.
   DB_URL: "postgresql://build:build@localhost:5432/build?schema=public"
@@ -36,13 +37,28 @@ get_version:
 
 build:
   extends: .build_static
+  tags:
+    - d-rndml-build
   image: registry.sberdevices.ru/rndml/devops/dockerfiles/nodejs-runtime-24:24.13
   rules:
     - !reference [.rules, rules_main]
+  script:
+    - |
+      if [[ $NPM_REGISTRY != "" ]]; then
+        npm config set registry $NPM_REGISTRY
+        echo "SET registry - $NPM_REGISTRY"
+      fi
+    - export NODE_OPTIONS="--max-old-space-size=8192"
+    # --ignore-scripts: postinstall (prisma generate) отдельно, стабильнее на CI
+    - npm ci --ignore-scripts
+    - npx prisma generate
+    - npm run build
 
 check_lint:
   stage: test
   extends: .linter
+  tags:
+    - d-rndml-build
   image: registry.sberdevices.ru/rndml/devops/dockerfiles/nodejs-runtime-24:24.13
   dependencies:
     - build
@@ -54,6 +70,8 @@ check_lint:
 
 check_test:
   stage: test
+  tags:
+    - p-rndml-build
   image: registry.sberdevices.ru/rndml/devops/dockerfiles/nodejs-runtime-24:24.13
   dependencies:
     - build
