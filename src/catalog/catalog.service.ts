@@ -36,6 +36,7 @@ export class CatalogService {
     };
   }
 
+
   async findBenchmarkById(id: string): Promise<BenchmarkType> {
     this.logger.debug(`Finding benchmark by id="${id}"`);
 
@@ -52,7 +53,7 @@ export class CatalogService {
   async createBenchmark(
     dto: CreateCatalogBenchmarkDto
   ): Promise<BenchmarkType> {
-    this.logger.debug(`Creating benchmark id="${dto.id}"`);
+    this.logger.debug('Creating benchmark');
 
     const benchmark = await this.catalogRepository.createBenchmark(dto);
 

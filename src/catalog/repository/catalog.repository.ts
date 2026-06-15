@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { SortDirection } from '@/common/enums/sortDirection.enum';
 import { InfiniteDataResponseType } from '@/common/types/infiniteDataResponse.type';
 import {
@@ -27,7 +27,7 @@ export class CatalogRepository implements ICatalogRepository {
   async findAllBenchmark(
     query: BenchmarkCatalogQueryDto
   ): Promise<InfiniteDataResponseType<BenchmarkTestWithRelations>> {
-    const where = this.buildWhere(query);
+    const where = this.buildTestWhere(query);
     const orderBy = this.buildOrderBy(query);
     const skip = (query.page - 1) * query.limit;
 
@@ -65,33 +65,38 @@ export class CatalogRepository implements ICatalogRepository {
   async createBenchmark(
     data: CreateCatalogBenchmarkDto
   ): Promise<BenchmarkTestWithRelations> {
-    const benchmarkId = data.suiteId ?? data.id;
-
     const test = await this.prisma.$transaction(async (tx) => {
-      await tx.benchmark.upsert({
-        where: {
-          id: benchmarkId,
-        },
-        create: {
-          id: benchmarkId,
-          name: data.name,
-          nameEn: data.nameEn,
-          description: data.description,
-          descriptionEn: data.descriptionEn,
-        },
-        update: {
-          deletedAt: null,
-        },
+      await this.assertBenchmarkSuiteExists(tx, data.suiteId);
+
+      const test = await tx.benchmarkTest.create({
+        data: this.toCreateTestInput(data, data.suiteId),
+        include: benchmarkTestFullInclude,
       });
 
-      await tx.benchmarkTest.create({
-        data: this.toCreateTestInput(data, benchmarkId),
-      });
+      await this.replaceMetrics(tx, test.id, data.metrics);
 
-      await this.replaceMetrics(tx, data.id, data.metrics);
+      if (data.subDatasets?.length) {
+        for (const subset of test.subDatasets) {
+          const dtoSubset = data.subDatasets.find(
+            (s) => s.name === subset.name
+          );
+          if (dtoSubset?.examples?.length) {
+            await tx.benchmarkExample.createMany({
+              data: dtoSubset.examples.map((example, index) => ({
+                testId: test.id,
+                subsetId: subset.id,
+                input: example.input,
+                output: example.output,
+                explanation: example.explanation,
+                sortOrder: index,
+              })),
+            });
+          }
+        }
+      }
 
       return tx.benchmarkTest.findUniqueOrThrow({
-        where: { id: data.id },
+        where: { id: test.id },
         include: benchmarkTestFullInclude,
       });
     });
@@ -106,6 +111,10 @@ export class CatalogRepository implements ICatalogRepository {
     data: UpdateCatalogBenchmarkDto
   ): Promise<BenchmarkTestWithRelations> {
     const test = await this.prisma.$transaction(async (tx) => {
+      if (data.suiteId !== undefined) {
+        await this.assertBenchmarkSuiteExists(tx, data.suiteId);
+      }
+
       await tx.benchmarkTest.update({
         where: { id },
         data: this.toUpdateScalarInput(data),
@@ -238,15 +247,26 @@ export class CatalogRepository implements ICatalogRepository {
       .sort((a, b) => a.localeCompare(b));
   }
 
-  private buildWhere(
+  private async assertBenchmarkSuiteExists(
+    tx: Prisma.TransactionClient,
+    suiteId: string
+  ): Promise<void> {
+    const suite = await tx.benchmark.findFirst({
+      where: { id: suiteId, deletedAt: null },
+      select: { id: true },
+    });
+
+    if (!suite) {
+      throw new BadRequestException(
+        `Benchmark suite with id "${suiteId}" was not found`
+      );
+    }
+  }
+
+  buildTestWhere(
     query: BenchmarkCatalogQueryDto
   ): Prisma.BenchmarkTestWhereInput {
-    const where: Prisma.BenchmarkTestWhereInput = {
-      deletedAt: null,
-      benchmark: {
-        deletedAt: null,
-      },
-    };
+    const where = this.buildTestWhereWithoutSearch(query);
 
     if (query.search) {
       where.OR = [
@@ -259,6 +279,23 @@ export class CatalogRepository implements ICatalogRepository {
         { benchmark: { name: { contains: query.search, mode: 'insensitive' } } },
         { benchmark: { nameEn: { contains: query.search, mode: 'insensitive' } } },
       ];
+    }
+
+    return where;
+  }
+
+  buildTestWhereWithoutSearch(
+    query: BenchmarkCatalogQueryDto
+  ): Prisma.BenchmarkTestWhereInput {
+    const where: Prisma.BenchmarkTestWhereInput = {
+      deletedAt: null,
+      benchmark: {
+        deletedAt: null,
+      },
+    };
+
+    if (query.suiteIds?.length) {
+      where.benchmarkId = { in: query.suiteIds };
     }
 
     if (query.macroGroups?.length) {
@@ -329,26 +366,28 @@ export class CatalogRepository implements ICatalogRepository {
 
   private buildOrderBy(
     query: BenchmarkCatalogQueryDto
-  ): Prisma.BenchmarkTestOrderByWithRelationInput {
+  ): Prisma.BenchmarkTestOrderByWithRelationInput[] {
     const direction =
       query.sortDirection === SortDirection.Asc ? 'asc' : 'desc';
 
+    const stable: Prisma.BenchmarkTestOrderByWithRelationInput = { id: 'asc' };
+
     switch (query.sortColumn) {
       case BenchmarkSortColumn.Name:
-        return { name: direction };
+        return [{ name: direction }, stable];
 
       case BenchmarkSortColumn.SizeInSamples:
-        return { sizeInSamples: direction };
+        return [{ sizeInSamples: direction }, stable];
 
       case BenchmarkSortColumn.Difficulty:
-        return { difficulty: direction };
+        return [{ difficulty: direction }, stable];
 
       case BenchmarkSortColumn.Language:
-        return { language: direction };
+        return [{ language: direction }, stable];
 
       case BenchmarkSortColumn.CreatedAt:
       default:
-        return { createdAt: direction };
+        return [{ createdAt: direction }, stable];
     }
   }
 
@@ -357,7 +396,6 @@ export class CatalogRepository implements ICatalogRepository {
     benchmarkId: string
   ): Prisma.BenchmarkTestCreateInput {
     return {
-      id: dto.id,
       benchmark: {
         connect: {
           id: benchmarkId,
@@ -365,7 +403,6 @@ export class CatalogRepository implements ICatalogRepository {
       },
       name: dto.name,
       nameEn: dto.nameEn,
-      slug: dto.id,
       description: dto.description,
       descriptionEn: dto.descriptionEn,
       shortDescription: dto.shortDescription,
@@ -470,7 +507,6 @@ export class CatalogRepository implements ICatalogRepository {
 
       subDatasets: {
         create: dto.subDatasets?.map((subset, index) => ({
-          id: subset.id,
           name: subset.name,
           nameEn: subset.nameEn,
           description: subset.description,
@@ -491,15 +527,6 @@ export class CatalogRepository implements ICatalogRepository {
           subdomains: {
             create: this.toSubsetSubdomainCreateInput(subset.subdomains),
           },
-          examples: {
-            create: subset.examples?.map((example, exampleIndex) => ({
-              testId: dto.id,
-              input: example.input,
-              output: example.output,
-              explanation: example.explanation,
-              sortOrder: exampleIndex,
-            })),
-          },
         })),
       },
     };
@@ -509,6 +536,9 @@ export class CatalogRepository implements ICatalogRepository {
     dto: UpdateCatalogBenchmarkDto
   ): Prisma.BenchmarkTestUpdateInput {
     return {
+      ...(dto.suiteId !== undefined
+        ? { benchmark: { connect: { id: dto.suiteId } } }
+        : {}),
       name: dto.name,
       nameEn: dto.nameEn,
       description: dto.description,
@@ -645,7 +675,6 @@ export class CatalogRepository implements ICatalogRepository {
       for (const [index, subset] of data.subDatasets.entries()) {
         await tx.datasetSubset.create({
           data: {
-            id: subset.id,
             testId: id,
             name: subset.name,
             nameEn: subset.nameEn,

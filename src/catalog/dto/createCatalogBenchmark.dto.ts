@@ -1,3 +1,4 @@
+import { ApiProperty } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import {
   IsArray,
@@ -9,7 +10,7 @@ import {
   IsOptional,
   IsString,
   IsUrl,
-  MaxLength,
+  IsUUID,
   Min,
   ValidateNested,
 } from 'class-validator';
@@ -102,16 +103,11 @@ export class BenchmarkModalityDto {
 export class CreateSubDatasetDto {
   @IsString()
   @IsNotEmpty()
-  @MaxLength(160)
-  id!: string;
-
-  @IsString()
-  @IsNotEmpty()
   name!: string;
 
   @IsString()
-  @IsOptional()
-  nameEn?: string;
+  @IsNotEmpty()
+  nameEn!: string;
 
   @IsString()
   @IsOptional()
@@ -163,14 +159,15 @@ export class CreateSubDatasetDto {
 }
 
 export class CreateCatalogBenchmarkDto {
-  @IsString()
+  @ApiProperty({
+    description:
+      'UUID of the parent Benchmark suite. Must reference an existing non-deleted Benchmark.',
+    example: '4442ee17-dd60-43f0-9421-ccceba3b1d13',
+    format: 'uuid',
+  })
+  @IsUUID()
   @IsNotEmpty()
-  @MaxLength(160)
-  id!: string;
-
-  @IsString()
-  @IsOptional()
-  suiteId?: string;
+  suiteId!: string;
 
   @IsString()
   @IsNotEmpty()

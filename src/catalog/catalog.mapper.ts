@@ -1,16 +1,11 @@
-import { Injectable } from '@nestjs/common';
-import {
-  BenchmarkTestWithRelations,
-  BenchmarkType,
-  SubDatasetType,
-} from './types';
+import { InternalServerErrorException, Injectable } from '@nestjs/common';
+import { BenchmarkTestWithRelations, BenchmarkType, BenchTestField, SubDatasetType } from './types';
 
 @Injectable()
 export class CatalogMapper {
   toDto(test: BenchmarkTestWithRelations): BenchmarkType {
     const firstInputModality =
-      test.modalities.find((item) => 'input' === item.direction) ??
-      test.modalities[0];
+      test.modalities.find((item) => 'input' === item.direction) ?? test.modalities[0];
 
     return {
       id: test.id,
@@ -58,10 +53,10 @@ export class CatalogMapper {
       abilityTags: test.abilityTags.map((item) => item.tag),
       skills: test.skills.map((item) => item.skill),
 
-      modality: firstInputModality?.modality ?? '',
+      modality: this.requireValue(firstInputModality?.modality, BenchTestField.Modality, test.id),
       modalities: test.modalities.map((item) => item.modality),
 
-      taskType: test.taskType ?? '',
+      taskType: this.requireValue(test.taskType, BenchTestField.TaskType, test.id),
 
       domains: test.domains.map((item) => item.domain),
       subdomains: test.subdomains.map((item) => item.subdomain),
@@ -81,8 +76,8 @@ export class CatalogMapper {
         max: test.responseLenMax ?? 0,
       },
 
-      language: test.language ?? '',
-      difficulty: test.difficulty ?? '',
+      language: this.requireValue(test.language, BenchTestField.Language, test.id),
+      difficulty: this.requireValue(test.difficulty, BenchTestField.Difficulty, test.id),
 
       confidenceScore: test.confidenceScore ?? undefined,
       confidentialityLevel: test.confidentialityLevel ?? undefined,
@@ -97,10 +92,8 @@ export class CatalogMapper {
       humanBaseline: test.humanBaseline ?? undefined,
       humanBaselineNotes: test.humanBaselineNotes ?? undefined,
 
-      recommendedMetricsDescription:
-        test.recommendedMetricsDescription ?? undefined,
-      requiredGigaChatQualityLevel:
-        test.requiredGigaChatQualityLevel ?? undefined,
+      recommendedMetricsDescription: test.recommendedMetricsDescription ?? undefined,
+      requiredGigaChatQualityLevel: test.requiredGigaChatQualityLevel ?? undefined,
 
       fewShot: test.fewShot,
       rag: test.rag,
@@ -110,14 +103,11 @@ export class CatalogMapper {
 
       scores: this.toPrimaryScores(test),
 
-      subDatasets: test.subDatasets.map((subset) =>
-        this.subDatasetToDto(subset)
-      ),
+      subDatasets: test.subDatasets.map((subset) => this.subDatasetToDto(subset)),
 
       gigaMetricAdapterName: test.gigaMetricsAdapterName ?? undefined,
       gigaMetricSetUrl: test.gigaMetricsSetUrl ?? undefined,
-      gigaMetricLaunchCommand:
-        test.gigaMetricsLaunchCommand ?? undefined,
+      gigaMetricLaunchCommand: test.gigaMetricsLaunchCommand ?? undefined,
       gigaMetricsCodebaseUrl: test.gigaMetricsCodebaseUrl ?? undefined,
 
       validationStatus: test.validationStatus ?? undefined,
@@ -132,16 +122,19 @@ export class CatalogMapper {
   }
 
   private toPrimaryScores(test: BenchmarkTestWithRelations) {
-    const byModel = new Map<string, {
-      modelId: string;
-      modelName: string;
-      metricId?: string;
-      metricName?: string;
-      score: number;
-      isOpenSource: boolean;
-      isHumanBaseline?: boolean;
-      obtainedAt?: string;
-    }>();
+    const byModel = new Map<
+      string,
+      {
+        modelId: string;
+        modelName: string;
+        metricId?: string;
+        metricName?: string;
+        score: number;
+        isOpenSource: boolean;
+        isHumanBaseline?: boolean;
+        obtainedAt?: string;
+      }
+    >();
 
     const primaryResults = test.metricResults.filter((result) => {
       return 'primary' === result.metric.priority?.code;
@@ -173,7 +166,7 @@ export class CatalogMapper {
     return {
       id: subset.id,
       name: subset.name,
-      nameEn: subset.nameEn ?? undefined,
+      nameEn: subset.nameEn ?? subset.name,
       description: subset.description ?? undefined,
       domains: subset.domains.map((item) => item.domain),
       subdomains: subset.subdomains.map((item) => item.subdomain),
@@ -186,5 +179,19 @@ export class CatalogMapper {
       })),
       scores: [],
     };
+  }
+
+  private requireValue<T>(
+    value: T | null | undefined,
+    field: BenchTestField,
+    testId: string
+  ): T {
+    if (null === value || value === undefined) {
+      throw new InternalServerErrorException(
+        `Benchmark test "${testId}" has no required field "${field}"`
+      );
+    }
+
+    return value;
   }
 }
