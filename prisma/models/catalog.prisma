@@ -49,7 +49,7 @@ enum BenchmarkLinkType {
 }
 
 model Benchmark {
-  id String @id @db.VarChar(160)
+  id String @id @default(uuid()) @db.Uuid
 
   name          String  @db.VarChar(500)
   nameEn        String  @map("name_en") @db.VarChar(500)
@@ -70,7 +70,7 @@ model Benchmark {
 }
 
 model BenchmarkTest {
-  id String @id @db.VarChar(160)
+  id String @id @default(uuid()) @db.Uuid
 
   benchmarkId String    @map("benchmark_id") @db.VarChar(160)
   benchmark   Benchmark @relation(fields: [benchmarkId], references: [id], onDelete: Cascade)
@@ -283,7 +283,7 @@ model BenchmarkTestFeatureLabel {
 }
 
 model DatasetSubset {
-  id     String @id @db.VarChar(160)
+  id     String @id @default(uuid()) @db.Uuid
   testId String @map("test_id") @db.VarChar(160)
 
   name        String  @db.VarChar(500)

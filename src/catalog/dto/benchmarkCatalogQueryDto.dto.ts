@@ -1,5 +1,6 @@
+import { ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
-import { IsEnum, IsInt, IsOptional, Min } from 'class-validator';
+import { IsEnum, IsInt, IsOptional, IsUUID, Min } from 'class-validator';
 import { IsBoolean } from '@/common/decorators/boolean.decorator';
 import { IsRepeatedStringQuery } from '@/common/decorators/repeatedStringQuery.decorator';
 import { PaginationDto } from '@/common/dtos/paginationDto.dto';
@@ -17,6 +18,17 @@ export class BenchmarkCatalogQueryDto extends PaginationDto {
   @IsOptional()
   @IsEnum(BenchmarkSortColumn)
   sortColumn?: BenchmarkSortColumn = BenchmarkSortColumn.CreatedAt;
+
+  @ApiPropertyOptional({
+    type: [String],
+    format: 'uuid',
+    description:
+      'Filter BenchmarkTests by parent Benchmark suite ids. Repeat the param to pass multiple: `?suiteIds=<uuid1>&suiteIds=<uuid2>`.',
+  })
+  @IsOptional()
+  @IsRepeatedStringQuery()
+  @IsUUID('all', { each: true })
+  suiteIds?: string[];
 
   @IsOptional()
   @IsRepeatedStringQuery()

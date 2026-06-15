@@ -1,4 +1,17 @@
-import { Prisma } from '@/generated/prisma/client';
+import {
+  BenchmarkDifficulty,
+  BenchmarkLanguage,
+  BenchmarkModality,
+  BenchmarkTaskType,
+  Prisma,
+} from '@/generated/prisma/client';
+
+export enum BenchTestField {
+  Modality = 'modality',
+  TaskType = 'taskType',
+  Language = 'language',
+  Difficulty = 'difficulty'
+}
 
 export type ModelScoreType = {
   modelId: string;
@@ -37,7 +50,7 @@ export type BenchmarkLengthDistributionType = {
 export type SubDatasetType = {
   id: string;
   name: string;
-  nameEn?: string;
+  nameEn: string;
   description?: string;
   domains?: string[];
   subdomains?: string[];
@@ -82,9 +95,9 @@ export type BenchmarkType = {
   abilityTags: string[];
   skills: string[];
 
-  modality: string;
-  modalities: string[];
-  taskType: string;
+  modality: BenchmarkModality;
+  modalities: BenchmarkModality[];
+  taskType: BenchmarkTaskType;
 
   domains: string[];
   subdomains: string[];
@@ -95,8 +108,8 @@ export type BenchmarkType = {
   requestLengthDist: BenchmarkLengthDistributionType;
   responseLengthDist: BenchmarkLengthDistributionType;
 
-  language: string;
-  difficulty: string;
+  language: BenchmarkLanguage;
+  difficulty: BenchmarkDifficulty;
 
   confidenceScore?: number;
   confidentialityLevel?: string;
