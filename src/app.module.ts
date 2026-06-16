@@ -15,6 +15,7 @@ import { ConversationsModule } from '@/conversations/conversations.module';
 import { MetricsModule } from '@/metrics/metrics.module';
 import { PrismaModule } from '@/prisma/prisma.module';
 import { UsersModule } from '@/users/users.module';
+import { ExternalApiModule } from './external-api/external-api.module';
 // import redisConfig from '@/configs/redis.config';
 
 @Module({
@@ -35,6 +36,7 @@ import { UsersModule } from '@/users/users.module';
     PrismaModule,
     CatalogModule,
     MetricsModule,
+    ExternalApiModule,
     ConversationsModule,
   ],
   controllers: [AppController],
