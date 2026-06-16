@@ -39,12 +39,12 @@ export class BenchmarkGroupDto {
   @ApiProperty({
     type: 'array',
     items: { type: 'object' },
-    description: 'Array of BenchmarkType cards (same shape as GET /catalog)',
+    description: 'Array of BenchmarkType cards (same shape as GET /benchmark-tests)',
   })
   tests!: unknown[];
 }
 
-export class BenchmarkGroupsPaginatedResponseDto {
+export class CatalogPaginatedResponseDto {
   @ApiProperty({ type: [BenchmarkGroupDto] })
   data!: BenchmarkGroupDto[];
 

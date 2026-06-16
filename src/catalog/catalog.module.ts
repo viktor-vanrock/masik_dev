@@ -3,29 +3,33 @@ import { BenchmarkController } from './benchmark/benchmark.controller';
 import { BenchmarkMapper } from './benchmark/benchmark.mapper';
 import { BenchmarkService } from './benchmark/benchmark.service';
 import { benchmarkRepositoryProvider } from './benchmark/repository/benchmark.repository.provider';
-import { BenchmarkGroupsController } from './benchmark-groups/benchmark-groups.controller';
-import { BenchmarkGroupsService } from './benchmark-groups/benchmark-groups.service';
-import { benchmarkGroupsRepositoryProvider } from './benchmark-groups/repository/benchmark-groups.repository.provider';
-import { CatalogController } from './catalog.controller';
-import { CatalogMapper } from './catalog.mapper';
-import { CatalogService } from './catalog.service';
-import { CatalogRepository } from './repository/catalog.repository';
-import { catalogRepositoryProvider } from './repository/catalog.repository.provider';
+import { BenchmarkTestController } from './benchmark-test/benchmark-test.controller';
+import { BenchmarkTestMapper } from './benchmark-test/benchmark-test.mapper';
+import { BenchmarkTestService } from './benchmark-test/benchmark-test.service';
+import { BenchmarkTestRepository } from './benchmark-test/repository/benchmark-test.repository';
+import { benchmarkTestRepositoryProvider } from './benchmark-test/repository/benchmark-test.repository.provider';
+import { CatalogController } from './catalog-view/catalog.controller';
+import { CatalogService } from './catalog-view/catalog.service';
+import { catalogRepositoryProvider } from './catalog-view/repository/catalog.repository.provider';
 
 
 @Module({
-  controllers: [BenchmarkController, BenchmarkGroupsController, CatalogController],
+  controllers: [
+    BenchmarkController,
+    CatalogController,
+    BenchmarkTestController,
+  ],
   providers: [
-    CatalogService,
-    CatalogMapper,
-    CatalogRepository,
-    catalogRepositoryProvider,
+    BenchmarkTestService,
+    BenchmarkTestMapper,
+    BenchmarkTestRepository,
+    benchmarkTestRepositoryProvider,
     BenchmarkService,
     BenchmarkMapper,
     benchmarkRepositoryProvider,
-    BenchmarkGroupsService,
-    benchmarkGroupsRepositoryProvider,
+    CatalogService,
+    catalogRepositoryProvider,
   ],
-  exports: [CatalogService, BenchmarkService, BenchmarkGroupsService],
+  exports: [BenchmarkTestService, BenchmarkService, CatalogService],
 })
 export class CatalogModule {}

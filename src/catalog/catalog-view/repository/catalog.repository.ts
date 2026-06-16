@@ -2,34 +2,34 @@ import { Injectable, Logger } from '@nestjs/common';
 import { InfiniteDataResponseType } from '@/common/types/infiniteDataResponse.type';
 import { Prisma } from '@/generated/prisma/client';
 import { PrismaService } from '@/prisma/prisma.service';
-import { CatalogRepository } from '../../repository/catalog.repository';
+import { BenchmarkTestRepository } from '../../benchmark-test/repository/benchmark-test.repository';
 import {
   benchmarkTestFullInclude,
   BenchmarkTestWithRelations,
-} from '../../types';
-import { BenchmarkGroupsQueryDto } from '../dto/benchmarkGroupsQuery.dto';
+} from '../../benchmark-test/types';
+import { CatalogQueryDto } from '../dto/catalogQuery.dto';
 import { benchmarkGroupSuiteInclude, BenchmarkGroupSuite } from '../types';
 import {
-  IBenchmarkGroupsRepository,
+  ICatalogRepository,
   RawBenchmarkGroupType,
-} from './benchmark-groups.repository.interface';
+} from './catalog.repository.interface';
 
 @Injectable()
-export class BenchmarkGroupsRepository implements IBenchmarkGroupsRepository {
-  private readonly logger = new Logger(BenchmarkGroupsRepository.name);
+export class CatalogRepository implements ICatalogRepository {
+  private readonly logger = new Logger(CatalogRepository.name);
 
   constructor(
     private readonly prisma: PrismaService,
-    private readonly catalogRepository: CatalogRepository
+    private readonly benchmarkTestRepository: BenchmarkTestRepository
   ) {}
 
   async findGrouped(
-    query: BenchmarkGroupsQueryDto
+    query: CatalogQueryDto
   ): Promise<InfiniteDataResponseType<RawBenchmarkGroupType>> {
     const testWhereWithSearch =
-      this.catalogRepository.buildTestWhere(query);
+      this.benchmarkTestRepository.buildTestWhere(query);
     const testWhereNoSearch =
-      this.catalogRepository.buildTestWhereWithoutSearch(query);
+      this.benchmarkTestRepository.buildTestWhereWithoutSearch(query);
 
     const benchmarkWhere = this.buildBenchmarkWhere(query, testWhereWithSearch);
 
@@ -89,7 +89,7 @@ export class BenchmarkGroupsRepository implements IBenchmarkGroupsRepository {
   }
 
   private buildBenchmarkWhere(
-    query: BenchmarkGroupsQueryDto,
+    query: CatalogQueryDto,
     testWhere: Prisma.BenchmarkTestWhereInput
   ): Prisma.BenchmarkWhereInput {
     const where: Prisma.BenchmarkWhereInput = {

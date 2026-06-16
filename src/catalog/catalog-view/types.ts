@@ -1,5 +1,5 @@
 import { Prisma } from '@/generated/prisma/client';
-import { BenchmarkType } from '../types';
+import { BenchmarkType } from '../benchmark-test/types';
 
 export type BenchmarkGroupSuiteType = {
   id: string;

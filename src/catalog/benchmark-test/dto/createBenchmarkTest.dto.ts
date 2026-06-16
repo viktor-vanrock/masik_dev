@@ -158,7 +158,7 @@ export class CreateSubDatasetDto {
   examples?: BenchmarkExampleDto[];
 }
 
-export class CreateCatalogBenchmarkDto {
+export class CreateBenchmarkTestDto {
   @ApiProperty({
     description:
       'UUID of the parent Benchmark suite. Must reference an existing non-deleted Benchmark.',

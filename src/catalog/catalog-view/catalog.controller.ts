@@ -7,26 +7,26 @@ import {
   ApiTags,
   ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
-import { BenchmarkGroupsService } from './benchmark-groups.service';
-import { BenchmarkGroupsQueryDto } from './dto/benchmarkGroupsQuery.dto';
+import { CatalogService } from './catalog.service';
+import { CatalogQueryDto } from './dto/catalogQuery.dto';
 import {
   BenchmarkGroupDto,
   BenchmarkGroupSuiteDto,
-  BenchmarkGroupsPaginatedResponseDto,
-} from './dto/benchmarkGroupsResponse.dto';
+  CatalogPaginatedResponseDto,
+} from './dto/catalogResponse.dto';
 
-@ApiTags('catalog/benchmark-groups')
+@ApiTags('catalog')
 @ApiBearerAuth()
 @ApiUnauthorizedResponse({ description: 'Missing or invalid JWT token' })
 @ApiExtraModels(
   BenchmarkGroupSuiteDto,
   BenchmarkGroupDto,
-  BenchmarkGroupsPaginatedResponseDto
+  CatalogPaginatedResponseDto
 )
-@Controller('catalog/benchmark-groups')
-export class BenchmarkGroupsController {
+@Controller('catalog')
+export class CatalogController {
   constructor(
-    private readonly benchmarkGroupsService: BenchmarkGroupsService
+    private readonly catalogService: CatalogService
   ) {}
 
   @Get()
@@ -51,9 +51,9 @@ export class BenchmarkGroupsController {
   })
   @ApiOkResponse({
     description: 'Paginated benchmark groups',
-    type: BenchmarkGroupsPaginatedResponseDto,
+    type: CatalogPaginatedResponseDto,
   })
-  async findGrouped(@Query() query: BenchmarkGroupsQueryDto) {
-    return await this.benchmarkGroupsService.findGrouped(query);
+  async findGrouped(@Query() query: CatalogQueryDto) {
+    return await this.catalogService.findGrouped(query);
   }
 }

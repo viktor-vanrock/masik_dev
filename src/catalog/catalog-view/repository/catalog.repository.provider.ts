@@ -4,5 +4,5 @@ import { ICatalogRepository } from './catalog.repository.interface';
 
 export const catalogRepositoryProvider: Provider = {
   provide: ICatalogRepository,
-  useExisting: CatalogRepository,
+  useClass: CatalogRepository,
 };

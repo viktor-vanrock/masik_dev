@@ -147,7 +147,7 @@ export type BenchmarkType = {
   generatedAt?: string;
 };
 
-export type CatalogFilterOptionsType = {
+export type BenchmarkTestFilterOptionsType = {
   macroGroups: string[];
   subGroups: string[];
   abilityTaxons: string[];
