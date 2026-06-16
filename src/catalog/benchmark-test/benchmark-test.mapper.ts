@@ -2,7 +2,7 @@ import { InternalServerErrorException, Injectable } from '@nestjs/common';
 import { BenchmarkTestWithRelations, BenchmarkType, BenchTestField, SubDatasetType } from './types';
 
 @Injectable()
-export class CatalogMapper {
+export class BenchmarkTestMapper {
   toDto(test: BenchmarkTestWithRelations): BenchmarkType {
     const firstInputModality =
       test.modalities.find((item) => 'input' === item.direction) ?? test.modalities[0];

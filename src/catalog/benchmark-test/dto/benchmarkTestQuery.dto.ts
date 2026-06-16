@@ -14,7 +14,7 @@ export enum BenchmarkSortColumn {
   Language = 'language'
 }
 
-export class BenchmarkCatalogQueryDto extends PaginationDto {
+export class BenchmarkTestQueryDto extends PaginationDto {
   @IsOptional()
   @IsEnum(BenchmarkSortColumn)
   sortColumn?: BenchmarkSortColumn = BenchmarkSortColumn.CreatedAt;

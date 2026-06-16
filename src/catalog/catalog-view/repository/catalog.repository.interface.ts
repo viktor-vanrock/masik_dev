@@ -1,6 +1,6 @@
 import { InfiniteDataResponseType } from '@/common/types/infiniteDataResponse.type';
-import { BenchmarkTestWithRelations } from '../../types';
-import { BenchmarkGroupsQueryDto } from '../dto/benchmarkGroupsQuery.dto';
+import { BenchmarkTestWithRelations } from '../../benchmark-test/types';
+import { CatalogQueryDto } from '../dto/catalogQuery.dto';
 import { BenchmarkGroupSuite } from '../types';
 
 export type RawBenchmarkGroupType = {
@@ -9,8 +9,8 @@ export type RawBenchmarkGroupType = {
   tests: BenchmarkTestWithRelations[];
 };
 
-export abstract class IBenchmarkGroupsRepository {
+export abstract class ICatalogRepository {
   abstract findGrouped(
-    query: BenchmarkGroupsQueryDto,
+    query: CatalogQueryDto,
   ): Promise<InfiniteDataResponseType<RawBenchmarkGroupType>>;
 }

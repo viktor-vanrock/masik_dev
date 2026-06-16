@@ -24,17 +24,17 @@ import {
 } from '@nestjs/swagger';
 import { Roles } from '@/common/decorators/role.decorator';
 import { Role } from '@/common/enums/role.enum';
-import { CatalogService } from './catalog.service';
-import { BenchmarkCatalogQueryDto } from './dto/benchmarkCatalogQueryDto.dto';
-import { CreateCatalogBenchmarkDto } from './dto/createCatalogBenchmark.dto';
-import { UpdateCatalogBenchmarkDto } from './dto/updateCatalogBenchmark.dto';
+import { BenchmarkTestService } from './benchmark-test.service';
+import { BenchmarkTestQueryDto } from './dto/benchmarkTestQuery.dto';
+import { CreateBenchmarkTestDto } from './dto/createBenchmarkTest.dto';
+import { UpdateBenchmarkTestDto } from './dto/updateBenchmarkTest.dto';
 
-@ApiTags('catalog')
+@ApiTags('benchmark-tests')
 @ApiBearerAuth()
 @ApiUnauthorizedResponse({ description: 'Missing or invalid JWT token' })
-@Controller('catalog')
-export class CatalogController {
-  constructor(private readonly catalogService: CatalogService) {}
+@Controller('benchmark-tests')
+export class BenchmarkTestController {
+  constructor(private readonly benchmarkTestService: BenchmarkTestService) {}
 
   @Get()
   @ApiOperation({
@@ -43,8 +43,8 @@ export class CatalogController {
       'Returns paginated BenchmarkTest cards mapped to frontend BenchmarkType. Supports search, taxonomy filters, sorting and pagination. New optional `suiteIds[]` query param filters tests by parent Benchmark suite ids.',
   })
   @ApiOkResponse({ description: 'Paginated catalog response' })
-  async findAllBenchmark(@Query() query: BenchmarkCatalogQueryDto) {
-    return await this.catalogService.findAllBenchmark(query);
+  async findAllBenchmark(@Query() query: BenchmarkTestQueryDto) {
+    return await this.benchmarkTestService.findAllBenchmark(query);
   }
 
   @Get('filters/options')
@@ -55,7 +55,7 @@ export class CatalogController {
   })
   @ApiOkResponse({ description: 'Filter options' })
   async getFilterOptions() {
-    return await this.catalogService.getFilterOptions();
+    return await this.benchmarkTestService.getFilterOptions();
   }
 
   @Get(':id')
@@ -68,7 +68,7 @@ export class CatalogController {
   @ApiBadRequestResponse({ description: 'Invalid UUID' })
   @ApiNotFoundResponse({ description: 'BenchmarkTest not found' })
   async findBenchmarkById(@Param('id', new ParseUUIDPipe()) id: string) {
-    return await this.catalogService.findBenchmarkById(id);
+    return await this.benchmarkTestService.findBenchmarkById(id);
   }
 
   @Roles(Role.Admin, Role.SuperUser)
@@ -84,8 +84,8 @@ export class CatalogController {
       'Validation failed, or Benchmark suite with given suiteId was not found',
   })
   @ApiForbiddenResponse({ description: 'Insufficient role' })
-  async createBenchmark(@Body() body: CreateCatalogBenchmarkDto) {
-    return await this.catalogService.createBenchmark(body);
+  async createBenchmark(@Body() body: CreateBenchmarkTestDto) {
+    return await this.benchmarkTestService.createBenchmark(body);
   }
 
   @Roles(Role.Admin, Role.SuperUser)
@@ -104,9 +104,9 @@ export class CatalogController {
   @ApiNotFoundResponse({ description: 'BenchmarkTest not found' })
   async updateBenchmarkById(
     @Param('id', new ParseUUIDPipe()) id: string,
-    @Body() body: UpdateCatalogBenchmarkDto
+    @Body() body: UpdateBenchmarkTestDto
   ) {
-    return await this.catalogService.updateBenchmarkById(id, body);
+    return await this.benchmarkTestService.updateBenchmarkById(id, body);
   }
 
   @Roles(Role.SuperUser)
@@ -121,6 +121,6 @@ export class CatalogController {
   @ApiNotFoundResponse({ description: 'BenchmarkTest not found' })
   @Delete(':id')
   async softDeleteBenchmarkById(@Param('id', new ParseUUIDPipe()) id: string) {
-    return await this.catalogService.softDeleteBenchmarkById(id);
+    return await this.benchmarkTestService.softDeleteBenchmarkById(id);
   }
 }

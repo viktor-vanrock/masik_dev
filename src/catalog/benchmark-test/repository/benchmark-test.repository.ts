@@ -6,26 +6,26 @@ import {
 } from '@/generated/prisma/client';
 import { PrismaService } from '@/prisma/prisma.service';
 import {
-  BenchmarkCatalogQueryDto,
+  BenchmarkTestQueryDto,
   BenchmarkSortColumn,
-} from '../dto/benchmarkCatalogQueryDto.dto';
-import { CreateCatalogBenchmarkDto } from '../dto/createCatalogBenchmark.dto';
-import { UpdateCatalogBenchmarkDto } from '../dto/updateCatalogBenchmark.dto';
+} from '../dto/benchmarkTestQuery.dto';
+import { CreateBenchmarkTestDto } from '../dto/createBenchmarkTest.dto';
+import { UpdateBenchmarkTestDto } from '../dto/updateBenchmarkTest.dto';
 import {
   benchmarkTestFullInclude,
   BenchmarkTestWithRelations,
-  CatalogFilterOptionsType,
+  BenchmarkTestFilterOptionsType,
 } from '../types';
-import { ICatalogRepository } from './catalog.repository.interface';
+import { IBenchmarkTestRepository } from './benchmark-test.repository.interface';
 
 @Injectable()
-export class CatalogRepository implements ICatalogRepository {
-  private readonly logger = new Logger(CatalogRepository.name);
+export class BenchmarkTestRepository implements IBenchmarkTestRepository {
+  private readonly logger = new Logger(BenchmarkTestRepository.name);
 
   constructor(private readonly prisma: PrismaService) {}
 
   async findAllBenchmark(
-    query: BenchmarkCatalogQueryDto
+    query: BenchmarkTestQueryDto
   ): Promise<InfiniteDataResponseType<BenchmarkTestWithRelations>> {
     const where = this.buildTestWhere(query);
     const orderBy = this.buildOrderBy(query);
@@ -63,7 +63,7 @@ export class CatalogRepository implements ICatalogRepository {
   }
 
   async createBenchmark(
-    data: CreateCatalogBenchmarkDto
+    data: CreateBenchmarkTestDto
   ): Promise<BenchmarkTestWithRelations> {
     const test = await this.prisma.$transaction(async (tx) => {
       await this.assertBenchmarkSuiteExists(tx, data.suiteId);
@@ -108,7 +108,7 @@ export class CatalogRepository implements ICatalogRepository {
 
   async updateBenchmarkById(
     id: string,
-    data: UpdateCatalogBenchmarkDto
+    data: UpdateBenchmarkTestDto
   ): Promise<BenchmarkTestWithRelations> {
     const test = await this.prisma.$transaction(async (tx) => {
       if (data.suiteId !== undefined) {
@@ -144,7 +144,7 @@ export class CatalogRepository implements ICatalogRepository {
     this.logger.log(`Benchmark test soft deleted: id="${id}"`);
   }
 
-  async getFilterOptions(): Promise<CatalogFilterOptionsType> {
+  async getFilterOptions(): Promise<BenchmarkTestFilterOptionsType> {
     const activeTestWhere = {
       deletedAt: null,
       benchmark: {
@@ -264,7 +264,7 @@ export class CatalogRepository implements ICatalogRepository {
   }
 
   buildTestWhere(
-    query: BenchmarkCatalogQueryDto
+    query: BenchmarkTestQueryDto
   ): Prisma.BenchmarkTestWhereInput {
     const where = this.buildTestWhereWithoutSearch(query);
 
@@ -285,7 +285,7 @@ export class CatalogRepository implements ICatalogRepository {
   }
 
   buildTestWhereWithoutSearch(
-    query: BenchmarkCatalogQueryDto
+    query: BenchmarkTestQueryDto
   ): Prisma.BenchmarkTestWhereInput {
     const where: Prisma.BenchmarkTestWhereInput = {
       deletedAt: null,
@@ -365,7 +365,7 @@ export class CatalogRepository implements ICatalogRepository {
   }
 
   private buildOrderBy(
-    query: BenchmarkCatalogQueryDto
+    query: BenchmarkTestQueryDto
   ): Prisma.BenchmarkTestOrderByWithRelationInput[] {
     const direction =
       query.sortDirection === SortDirection.Asc ? 'asc' : 'desc';
@@ -392,7 +392,7 @@ export class CatalogRepository implements ICatalogRepository {
   }
 
   private toCreateTestInput(
-    dto: CreateCatalogBenchmarkDto,
+    dto: CreateBenchmarkTestDto,
     benchmarkId: string
   ): Prisma.BenchmarkTestCreateInput {
     return {
@@ -533,7 +533,7 @@ export class CatalogRepository implements ICatalogRepository {
   }
 
   private toUpdateScalarInput(
-    dto: UpdateCatalogBenchmarkDto
+    dto: UpdateBenchmarkTestDto
   ): Prisma.BenchmarkTestUpdateInput {
     return {
       ...(dto.suiteId !== undefined
@@ -593,7 +593,7 @@ export class CatalogRepository implements ICatalogRepository {
   private async replaceRelations(
     tx: Prisma.TransactionClient,
     id: string,
-    data: UpdateCatalogBenchmarkDto
+    data: UpdateBenchmarkTestDto
   ) {
     await this.replaceStringRelation(tx, 'benchmarkTestSkill', id, data.skills, 'skill');
     await this.replaceStringRelation(tx, 'benchmarkTestSubGroup', id, data.subGroups, 'subGroup');

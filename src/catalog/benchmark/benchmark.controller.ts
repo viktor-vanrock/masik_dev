@@ -37,7 +37,7 @@ import {
 import { CreateBenchmarkDto } from './dto/createBenchmark.dto';
 import { UpdateBenchmarkDto } from './dto/updateBenchmark.dto';
 
-@ApiTags('catalog/benchmarks')
+@ApiTags('benchmarks')
 @ApiBearerAuth()
 @ApiUnauthorizedResponse({ description: 'Missing or invalid JWT token' })
 @ApiExtraModels(
@@ -45,7 +45,7 @@ import { UpdateBenchmarkDto } from './dto/updateBenchmark.dto';
   BenchmarkOptionDto,
   BenchmarkPaginatedResponseDto
 )
-@Controller('catalog/benchmarks')
+@Controller('benchmarks')
 export class BenchmarkController {
   constructor(private readonly benchmarkService: BenchmarkService) {}
 

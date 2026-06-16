@@ -11,9 +11,9 @@ export const swaggerConfig = new DocumentBuilder()
       '- **BenchmarkTest** — card inside a suite (the frontend `BenchmarkType`).',
       '',
       'Main endpoints groups:',
-      '- `catalog` — flat BenchmarkTest CRUD + list with filters.',
-      '- `catalog/benchmarks` — Benchmark (suite) CRUD.',
-      '- `catalog/benchmark-groups` — grouped catalog read-model for the main UI page.',
+      '- `catalog` — grouped catalog read-model for the main UI page.',
+      '- `benchmarks` — Benchmark (suite) CRUD.',
+      '- `benchmark-tests` — flat BenchmarkTest CRUD + list with filters.',
     ].join('\n')
   )
   .setVersion('1.0')
@@ -21,7 +21,7 @@ export const swaggerConfig = new DocumentBuilder()
     { type: 'http', scheme: 'bearer', bearerFormat: 'JWT' },
     'bearer'
   )
-  .addTag('catalog', 'BenchmarkTest CRUD + filters')
-  .addTag('catalog/benchmarks', 'Benchmark suite CRUD')
-  .addTag('catalog/benchmark-groups', 'Grouped catalog read-model')
+  .addTag('catalog', 'Grouped catalog read-model (main UI page)')
+  .addTag('benchmarks', 'Benchmark suite CRUD')
+  .addTag('benchmark-tests', 'BenchmarkTest CRUD + filters')
   .build();

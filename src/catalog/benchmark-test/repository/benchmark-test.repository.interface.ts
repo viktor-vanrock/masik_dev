@@ -1,15 +1,15 @@
 import { InfiniteDataResponseType } from '@/common/types/infiniteDataResponse.type';
-import { BenchmarkCatalogQueryDto } from '../dto/benchmarkCatalogQueryDto.dto';
-import { CreateCatalogBenchmarkDto } from '../dto/createCatalogBenchmark.dto';
-import { UpdateCatalogBenchmarkDto } from '../dto/updateCatalogBenchmark.dto';
+import { BenchmarkTestQueryDto } from '../dto/benchmarkTestQuery.dto';
+import { CreateBenchmarkTestDto } from '../dto/createBenchmarkTest.dto';
+import { UpdateBenchmarkTestDto } from '../dto/updateBenchmarkTest.dto';
 import {
   BenchmarkTestWithRelations,
-  CatalogFilterOptionsType,
+  BenchmarkTestFilterOptionsType,
 } from '../types';
 
-export abstract class ICatalogRepository {
+export abstract class IBenchmarkTestRepository {
   abstract findAllBenchmark(
-    query: BenchmarkCatalogQueryDto,
+    query: BenchmarkTestQueryDto,
   ): Promise<InfiniteDataResponseType<BenchmarkTestWithRelations>>;
 
   abstract findBenchmarkById(
@@ -17,15 +17,15 @@ export abstract class ICatalogRepository {
   ): Promise<Nullable<BenchmarkTestWithRelations>>;
 
   abstract createBenchmark(
-    data: CreateCatalogBenchmarkDto,
+    data: CreateBenchmarkTestDto,
   ): Promise<BenchmarkTestWithRelations>;
 
   abstract updateBenchmarkById(
     id: string,
-    data: UpdateCatalogBenchmarkDto,
+    data: UpdateBenchmarkTestDto,
   ): Promise<BenchmarkTestWithRelations>;
 
   abstract softDeleteBenchmarkById(id: string): Promise<void>;
 
-  abstract getFilterOptions(): Promise<CatalogFilterOptionsType>;
+  abstract getFilterOptions(): Promise<BenchmarkTestFilterOptionsType>;
 }
