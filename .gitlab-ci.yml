@@ -36,10 +36,10 @@ get_version:
   rules:
     - !reference [.rules, rules_main]
 
-build:
-  extends: .build_static
+install_deps:
+  stage: build
   tags:
-    - kube-stage
+    - d-rndml-build
   image: registry.sberdevices.ru/rndml/devops/dockerfiles/nodejs-runtime-24:24.13
   rules:
     - !reference [.rules, rules_main]
@@ -50,9 +50,42 @@ build:
         echo "SET registry - $NPM_REGISTRY"
       fi
     - export NODE_OPTIONS="--max-old-space-size=8192"
-    # temporary: verbose logs for npm ci diagnostics on develop/main
-    - npm ci --verbose --no-audit --fetch-retries=5 --fetch-retry-factor=2 --fetch-retry-mintimeout=20000 --fetch-retry-maxtimeout=120000 || npm ci --verbose --no-audit
-    - npm run build
+    - npm ci --ignore-scripts --no-audit --fetch-retries=8 --fetch-retry-factor=2 --fetch-retry-mintimeout=30000 --fetch-retry-maxtimeout=180000 || npm ci --ignore-scripts --no-audit
+  artifacts:
+    paths:
+      - node_modules/
+
+prisma_generate:
+  stage: build
+  tags:
+    - kube-stage
+  image: registry.sberdevices.ru/rndml/devops/dockerfiles/nodejs-runtime-24:24.13
+  dependencies:
+    - install_deps
+  rules:
+    - !reference [.rules, rules_main]
+  script:
+    - npx prisma generate
+  artifacts:
+    paths:
+      - src/generated/prisma/
+
+build:
+  stage: build
+  tags:
+    - d-rndml-build
+  image: registry.sberdevices.ru/rndml/devops/dockerfiles/nodejs-runtime-24:24.13
+  dependencies:
+    - install_deps
+    - prisma_generate
+  rules:
+    - !reference [.rules, rules_main]
+  script:
+    - npx nest build
+  artifacts:
+    paths:
+      - dist/
+      - node_modules/
 
 check_lint:
   stage: test
