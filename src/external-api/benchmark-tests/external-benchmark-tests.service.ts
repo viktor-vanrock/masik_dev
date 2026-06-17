@@ -113,28 +113,42 @@ export class ExternalBenchmarkTestsService {
     if (!filters) return where;
 
     if (this.hasText(filters.search)) {
-      where.OR = [
-        { id: { contains: filters.search, mode: 'insensitive' } },
-        { name: { contains: filters.search, mode: 'insensitive' } },
-        { nameEn: { contains: filters.search, mode: 'insensitive' } },
-        { description: { contains: filters.search, mode: 'insensitive' } },
-        { descriptionEn: { contains: filters.search, mode: 'insensitive' } },
-        { shortDescription: { contains: filters.search, mode: 'insensitive' } },
-        { taskDescription: { contains: filters.search, mode: 'insensitive' } },
+      const search = filters.search.trim();
+
+      const or: Prisma.BenchmarkTestWhereInput[] = [
+        { name: { contains: search, mode: 'insensitive' } },
+        { nameEn: { contains: search, mode: 'insensitive' } },
+        { description: { contains: search, mode: 'insensitive' } },
+        { descriptionEn: { contains: search, mode: 'insensitive' } },
+        { shortDescription: { contains: search, mode: 'insensitive' } },
+        { taskDescription: { contains: search, mode: 'insensitive' } },
         {
           benchmark: {
-            name: { contains: filters.search, mode: 'insensitive' },
+            name: { contains: search, mode: 'insensitive' },
           },
         },
         {
           benchmark: {
-            nameEn: { contains: filters.search, mode: 'insensitive' },
+            nameEn: { contains: search, mode: 'insensitive' },
           },
         },
       ];
+
+      if (this.isUuid(search)) {
+        or.push(
+          { id: search },
+          { benchmarkId: search }
+        );
+      }
+
+      where.OR = or;
     }
 
     if (this.hasText(filters.benchmarkId)) {
+      if (!this.isUuid(filters.benchmarkId)) {
+        throw new BadRequestException('benchmarkId must be a valid UUID');
+      }
+
       where.benchmarkId = filters.benchmarkId;
     }
 
@@ -577,6 +591,12 @@ export class ExternalBenchmarkTestsService {
     if (Object.keys(condition).length) {
       where[field] = condition;
     }
+  }
+
+  private isUuid(value: string): boolean {
+    return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+      value
+    );
   }
 
   private applyDateRange(
