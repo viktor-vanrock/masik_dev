@@ -70,6 +70,7 @@ prisma_generate:
     - npx prisma generate
   artifacts:
     paths:
+      - node_modules/
       - src/generated/prisma/
 
 build:
