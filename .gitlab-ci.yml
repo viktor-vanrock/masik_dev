@@ -39,8 +39,7 @@ get_version:
 build:
   extends: .build_static
   tags:
-    - kube-stage
-  image: registry.sberdevices.ru/rndml/devops/dockerfiles/nodejs-runtime-24:24.13
+    - d-rndml-build
   variables:
     NPM_REGISTRY: ""
   rules:
