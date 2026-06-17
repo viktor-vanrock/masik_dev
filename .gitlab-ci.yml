@@ -51,7 +51,7 @@ build:
       fi
     - export NODE_OPTIONS="--max-old-space-size=8192"
     # temporary: verbose logs for npm ci diagnostics on develop/main
-    - npm ci --verbose
+    - npm ci --verbose --no-audit --fetch-retries=5 --fetch-retry-factor=2 --fetch-retry-mintimeout=20000 --fetch-retry-maxtimeout=120000 || npm ci --verbose --no-audit
     - npm run build
 
 check_lint:
