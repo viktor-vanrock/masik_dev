@@ -48,6 +48,16 @@ build:
   before_script:
     # .npmrc проекта тоже указывает на Nexus — на kube-stage недоступен
     - test -f .npmrc && mv .npmrc .npmrc.bak
+  script:
+    - |
+      if [[ $NPM_REGISTRY != "" ]]; then
+        npm config set registry $NPM_REGISTRY
+        echo "SET registry - $NPM_REGISTRY"
+      fi
+    - export NODE_OPTIONS="--max-old-space-size=8192"
+    # temporary: verbose logs for npm ci diagnostics on develop/main
+    - npm ci --verbose
+    - npm run build
 
 check_lint:
   stage: test
