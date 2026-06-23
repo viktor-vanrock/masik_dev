@@ -7,6 +7,7 @@ import {
   ApiTags,
   ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
+import { Public } from '@/common/decorators/public.decorator';
 import { CatalogService } from './catalog.service';
 import { CatalogQueryDto } from './dto/catalogQuery.dto';
 import {
@@ -29,11 +30,12 @@ export class CatalogController {
     private readonly catalogService: CatalogService
   ) {}
 
+  @Public()
   @Get()
   @ApiOperation({
     summary: 'Get grouped benchmark catalog',
     description: [
-      'Main catalog read-model. Returns paginated benchmark suites (groups) with their BenchmarkTest items in one request.',
+      'Main catalog read-model. Returns paginated benchmark suites (groups) with their BenchmarkTest items in one request. Public — no JWT required.',
       '',
       '**Pagination is by groups, not by tests.** A suite group is never split across pages.',
       '',

@@ -1,28 +1,37 @@
 import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { SortDirection } from '@/common/enums/sortDirection.enum';
 import { InfiniteDataResponseType } from '@/common/types/infiniteDataResponse.type';
-import {
-  Prisma,
-} from '@/generated/prisma/client';
+import { Prisma } from '@/generated/prisma/client';
 import { PrismaService } from '@/prisma/prisma.service';
+import { DictionaryValidator } from '../dictionary-validator';
 import {
-  BenchmarkTestQueryDto,
   BenchmarkSortColumn,
+  BenchmarkTestQueryDto,
 } from '../dto/benchmarkTestQuery.dto';
 import { CreateBenchmarkTestDto } from '../dto/createBenchmarkTest.dto';
 import { UpdateBenchmarkTestDto } from '../dto/updateBenchmarkTest.dto';
 import {
   benchmarkTestFullInclude,
-  BenchmarkTestWithRelations,
   BenchmarkTestFilterOptionsType,
+  BenchmarkTestWithRelations,
 } from '../types';
 import { IBenchmarkTestRepository } from './benchmark-test.repository.interface';
+
+const activeTestWhere = {
+  deletedAt: null,
+  benchmark: { deletedAt: null },
+} as const;
+
+const activeJoinWhere = { test: activeTestWhere } as const;
 
 @Injectable()
 export class BenchmarkTestRepository implements IBenchmarkTestRepository {
   private readonly logger = new Logger(BenchmarkTestRepository.name);
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly dictionaryValidator: DictionaryValidator
+  ) {}
 
   async findAllBenchmark(
     query: BenchmarkTestQueryDto
@@ -39,9 +48,7 @@ export class BenchmarkTestRepository implements IBenchmarkTestRepository {
         skip,
         take: query.limit,
       }),
-      this.prisma.benchmarkTest.count({
-        where,
-      }),
+      this.prisma.benchmarkTest.count({ where }),
     ]);
 
     return { data, total };
@@ -51,13 +58,7 @@ export class BenchmarkTestRepository implements IBenchmarkTestRepository {
     id: string
   ): Promise<Nullable<BenchmarkTestWithRelations>> {
     return this.prisma.benchmarkTest.findFirst({
-      where: {
-        id,
-        deletedAt: null,
-        benchmark: {
-          deletedAt: null,
-        },
-      },
+      where: { id, ...activeTestWhere },
       include: benchmarkTestFullInclude,
     });
   }
@@ -67,23 +68,24 @@ export class BenchmarkTestRepository implements IBenchmarkTestRepository {
   ): Promise<BenchmarkTestWithRelations> {
     const test = await this.prisma.$transaction(async (tx) => {
       await this.assertBenchmarkSuiteExists(tx, data.suiteId);
+      await this.dictionaryValidator.validate(tx, data);
 
-      const test = await tx.benchmarkTest.create({
+      const created = await tx.benchmarkTest.create({
         data: this.toCreateTestInput(data, data.suiteId),
         include: benchmarkTestFullInclude,
       });
 
-      await this.replaceMetrics(tx, test.id, data.metrics);
+      await this.replaceMetrics(tx, created.id, data.metrics);
 
       if (data.subDatasets?.length) {
-        for (const subset of test.subDatasets) {
+        for (const subset of created.subDatasets) {
           const dtoSubset = data.subDatasets.find(
             (s) => s.name === subset.name
           );
           if (dtoSubset?.examples?.length) {
             await tx.benchmarkExample.createMany({
               data: dtoSubset.examples.map((example, index) => ({
-                testId: test.id,
+                testId: created.id,
                 subsetId: subset.id,
                 input: example.input,
                 output: example.output,
@@ -96,13 +98,12 @@ export class BenchmarkTestRepository implements IBenchmarkTestRepository {
       }
 
       return tx.benchmarkTest.findUniqueOrThrow({
-        where: { id: test.id },
+        where: { id: created.id },
         include: benchmarkTestFullInclude,
       });
     });
 
     this.logger.log(`Benchmark test created: id="${test.id}"`);
-
     return test;
   }
 
@@ -114,6 +115,7 @@ export class BenchmarkTestRepository implements IBenchmarkTestRepository {
       if (data.suiteId !== undefined) {
         await this.assertBenchmarkSuiteExists(tx, data.suiteId);
       }
+      await this.dictionaryValidator.validate(tx, data);
 
       await tx.benchmarkTest.update({
         where: { id },
@@ -129,115 +131,73 @@ export class BenchmarkTestRepository implements IBenchmarkTestRepository {
     });
 
     this.logger.log(`Benchmark test updated: id="${test.id}"`);
-
     return test;
   }
 
   async softDeleteBenchmarkById(id: string): Promise<void> {
     await this.prisma.benchmarkTest.update({
       where: { id },
-      data: {
-        deletedAt: new Date(),
-      },
+      data: { deletedAt: new Date() },
     });
-
     this.logger.log(`Benchmark test soft deleted: id="${id}"`);
   }
 
   async getFilterOptions(): Promise<BenchmarkTestFilterOptionsType> {
-    const activeTestWhere = {
-      deletedAt: null,
-      benchmark: {
-        deletedAt: null,
-      },
-    };
-
-    const activeRelationWhere = {
-      test: activeTestWhere,
-    };
+    const dictRefSelect = { id: true, name: true, nameEn: true } as const;
+    const subGroupSelect = { ...dictRefSelect, macroGroupId: true } as const;
+    const subdomainSelect = { ...dictRefSelect, domainId: true } as const;
+    const dictWhere = { deletedAt: null };
+    const dictOrder = [{ name: 'asc' as const }];
 
     const [
       macroGroups,
       subGroups,
       abilityTaxons,
-      abilityTags,
-      skills,
       domains,
       subdomains,
       languages,
       difficulties,
       taskTypes,
       modalities,
+      capabilities,
+      skillsRows,
+      abilityTagsRows,
     ] = await this.prisma.$transaction([
-      this.prisma.benchmarkTest.findMany({
-        where: activeTestWhere,
-        distinct: ['macroGroup'],
-        select: { macroGroup: true },
-      }),
-      this.prisma.benchmarkTestSubGroup.findMany({
-        where: activeRelationWhere,
-        distinct: ['subGroup'],
-        select: { subGroup: true },
-      }),
-      this.prisma.benchmarkTestAbilityTaxon.findMany({
-        where: activeRelationWhere,
-        distinct: ['taxon'],
-        select: { taxon: true },
-      }),
-      this.prisma.benchmarkTestAbilityTag.findMany({
-        where: activeRelationWhere,
-        distinct: ['tag'],
-        select: { tag: true },
-      }),
+      this.prisma.dictMacroGroup.findMany({ where: dictWhere, select: dictRefSelect, orderBy: dictOrder }),
+      this.prisma.dictSubGroup.findMany({ where: dictWhere, select: subGroupSelect, orderBy: dictOrder }),
+      this.prisma.dictAbilityTaxon.findMany({ where: dictWhere, select: dictRefSelect, orderBy: dictOrder }),
+      this.prisma.dictDomain.findMany({ where: dictWhere, select: dictRefSelect, orderBy: dictOrder }),
+      this.prisma.dictSubdomain.findMany({ where: dictWhere, select: subdomainSelect, orderBy: dictOrder }),
+      this.prisma.dictLanguage.findMany({ where: dictWhere, select: dictRefSelect, orderBy: dictOrder }),
+      this.prisma.dictDifficulty.findMany({ where: dictWhere, select: dictRefSelect, orderBy: dictOrder }),
+      this.prisma.dictTaskType.findMany({ where: dictWhere, select: dictRefSelect, orderBy: dictOrder }),
+      this.prisma.dictModality.findMany({ where: dictWhere, select: dictRefSelect, orderBy: dictOrder }),
+      this.prisma.dictCapability.findMany({ where: dictWhere, select: dictRefSelect, orderBy: dictOrder }),
       this.prisma.benchmarkTestSkill.findMany({
-        where: activeRelationWhere,
+        where: activeJoinWhere,
         distinct: ['skill'],
         select: { skill: true },
       }),
-      this.prisma.benchmarkTestDomain.findMany({
-        where: activeRelationWhere,
-        distinct: ['domain'],
-        select: { domain: true },
-      }),
-      this.prisma.benchmarkTestSubdomain.findMany({
-        where: activeRelationWhere,
-        distinct: ['subdomain'],
-        select: { subdomain: true },
-      }),
-      this.prisma.benchmarkTest.findMany({
-        where: activeTestWhere,
-        distinct: ['language'],
-        select: { language: true },
-      }),
-      this.prisma.benchmarkTest.findMany({
-        where: activeTestWhere,
-        distinct: ['difficulty'],
-        select: { difficulty: true },
-      }),
-      this.prisma.benchmarkTest.findMany({
-        where: activeTestWhere,
-        distinct: ['taskType'],
-        select: { taskType: true },
-      }),
-      this.prisma.benchmarkTestModality.findMany({
-        where: activeRelationWhere,
-        distinct: ['modality'],
-        select: { modality: true },
+      this.prisma.benchmarkTestAbilityTag.findMany({
+        where: activeJoinWhere,
+        distinct: ['tag'],
+        select: { tag: true },
       }),
     ]);
 
     return {
-      macroGroups: this.cleanSort(macroGroups.map((item) => item.macroGroup)),
-      subGroups: this.cleanSort(subGroups.map((item) => item.subGroup)),
-      abilityTaxons: this.cleanSort(abilityTaxons.map((item) => item.taxon)),
-      abilityTags: this.cleanSort(abilityTags.map((item) => item.tag)),
-      skills: this.cleanSort(skills.map((item) => item.skill)),
-      domains: this.cleanSort(domains.map((item) => item.domain)),
-      subdomains: this.cleanSort(subdomains.map((item) => item.subdomain)),
-      languages: this.cleanSort(languages.map((item) => item.language)),
-      difficulties: this.cleanSort(difficulties.map((item) => item.difficulty)),
-      taskTypes: this.cleanSort(taskTypes.map((item) => item.taskType)),
-      modalities: this.cleanSort(modalities.map((item) => item.modality)),
+      macroGroups,
+      subGroups,
+      abilityTaxons,
+      domains,
+      subdomains,
+      languages,
+      difficulties,
+      taskTypes,
+      modalities,
+      capabilities,
+      skills: this.cleanSort(skillsRows.map((r) => r.skill)),
+      abilityTags: this.cleanSort(abilityTagsRows.map((r) => r.tag)),
     };
   }
 
@@ -289,25 +249,63 @@ export class BenchmarkTestRepository implements IBenchmarkTestRepository {
   ): Prisma.BenchmarkTestWhereInput {
     const where: Prisma.BenchmarkTestWhereInput = {
       deletedAt: null,
-      benchmark: {
-        deletedAt: null,
-      },
+      benchmark: { deletedAt: null },
     };
 
     if (query.suiteIds?.length) {
       where.benchmarkId = { in: query.suiteIds };
     }
 
-    if (query.macroGroups?.length) {
-      where.macroGroup = { in: query.macroGroups };
+    if (query.macroGroupIds?.length) {
+      where.macroGroupId = { in: query.macroGroupIds };
     }
 
-    if (query.subGroups?.length) {
-      where.subGroups = { some: { subGroup: { in: query.subGroups } } };
+    if (query.subGroupIds?.length) {
+      where.subGroups = {
+        some: { subGroupId: { in: query.subGroupIds } },
+      };
     }
 
-    if (query.abilityTaxons?.length) {
-      where.abilityTaxons = { some: { taxon: { in: query.abilityTaxons } } };
+    if (query.abilityTaxonIds?.length) {
+      where.abilityTaxons = {
+        some: { abilityTaxonId: { in: query.abilityTaxonIds } },
+      };
+    }
+
+    if (query.domainIds?.length) {
+      where.domains = {
+        some: { domainId: { in: query.domainIds } },
+      };
+    }
+
+    if (query.subdomainIds?.length) {
+      where.subdomains = {
+        some: { subdomainId: { in: query.subdomainIds } },
+      };
+    }
+
+    if (query.languageIds?.length) {
+      where.languageId = { in: query.languageIds };
+    }
+
+    if (query.difficultyIds?.length) {
+      where.difficultyId = { in: query.difficultyIds };
+    }
+
+    if (query.taskTypeIds?.length) {
+      where.taskTypeId = { in: query.taskTypeIds };
+    }
+
+    if (query.modalityIds?.length) {
+      where.modalities = {
+        some: { modalityId: { in: query.modalityIds } },
+      };
+    }
+
+    if (query.capabilityIds?.length) {
+      where.capabilities = {
+        some: { capabilityId: { in: query.capabilityIds } },
+      };
     }
 
     if (query.abilityTags?.length) {
@@ -317,42 +315,6 @@ export class BenchmarkTestRepository implements IBenchmarkTestRepository {
     if (query.skills?.length) {
       where.skills = { some: { skill: { in: query.skills } } };
     }
-
-    if (query.domains?.length) {
-      where.domains = { some: { domain: { in: query.domains } } };
-    }
-
-    if (query.subdomains?.length) {
-      where.subdomains = { some: { subdomain: { in: query.subdomains } } };
-    }
-
-    if (query.languages?.length) {
-      where.language = { in: query.languages };
-    }
-
-    if (query.difficulties?.length) {
-      where.difficulty = { in: query.difficulties };
-    }
-
-    if (query.taskTypes?.length) {
-      where.taskType = { in: query.taskTypes };
-    }
-
-    if (query.modalities?.length) {
-      where.modalities = {
-        some: {
-          modality: {
-            in: query.modalities,
-          },
-        },
-      };
-    }
-
-    if (query.fewShot !== undefined) where.fewShot = query.fewShot;
-    if (query.rag !== undefined) where.rag = query.rag;
-    if (query.tools !== undefined) where.tools = query.tools;
-    if (query.reasoning !== undefined) where.reasoning = query.reasoning;
-    if (query.longContext !== undefined) where.longContext = query.longContext;
 
     if (query.sizeMin !== undefined || query.sizeMax !== undefined) {
       where.sizeInSamples = {
@@ -380,10 +342,10 @@ export class BenchmarkTestRepository implements IBenchmarkTestRepository {
         return [{ sizeInSamples: direction }, stable];
 
       case BenchmarkSortColumn.Difficulty:
-        return [{ difficulty: direction }, stable];
+        return [{ difficulty: { name: direction } }, stable];
 
       case BenchmarkSortColumn.Language:
-        return [{ language: direction }, stable];
+        return [{ language: { name: direction } }, stable];
 
       case BenchmarkSortColumn.CreatedAt:
       default:
@@ -396,11 +358,7 @@ export class BenchmarkTestRepository implements IBenchmarkTestRepository {
     benchmarkId: string
   ): Prisma.BenchmarkTestCreateInput {
     return {
-      benchmark: {
-        connect: {
-          id: benchmarkId,
-        },
-      },
+      benchmark: { connect: { id: benchmarkId } },
       name: dto.name,
       nameEn: dto.nameEn,
       description: dto.description,
@@ -411,10 +369,12 @@ export class BenchmarkTestRepository implements IBenchmarkTestRepository {
       instructionsEn: dto.instructionsEn,
       codebaseName: dto.codebase?.name,
       codebaseUrl: dto.codebase?.url,
-      macroGroup: dto.macroGroup,
-      taskType: dto.taskType,
-      language: dto.language,
-      difficulty: dto.difficulty,
+
+      macroGroup: dto.macroGroupId ? { connect: { id: dto.macroGroupId } } : undefined,
+      taskType: dto.taskTypeId ? { connect: { id: dto.taskTypeId } } : undefined,
+      language: dto.languageId ? { connect: { id: dto.languageId } } : undefined,
+      difficulty: dto.difficultyId ? { connect: { id: dto.difficultyId } } : undefined,
+
       confidenceScore: dto.confidenceScore,
       confidentialityLevel: dto.confidentialityLevel,
       knowledgeLevel: dto.knowledgeLevel,
@@ -435,11 +395,6 @@ export class BenchmarkTestRepository implements IBenchmarkTestRepository {
       responseLenMin: dto.responseLengthDist?.min,
       responseLenMedian: dto.responseLengthDist?.median,
       responseLenMax: dto.responseLengthDist?.max,
-      fewShot: dto.fewShot ?? false,
-      rag: dto.rag ?? false,
-      tools: dto.tools ?? false,
-      reasoning: dto.reasoning ?? false,
-      longContext: dto.longContext ?? false,
       isDifficultyAutoCalculated: dto.isDifficultyAutoCalculated ?? false,
       difficultyCalculationComment: dto.difficultyCalculationComment,
       gigaMetricsCodebaseUrl: dto.gigaMetricsCodebaseUrl,
@@ -450,34 +405,15 @@ export class BenchmarkTestRepository implements IBenchmarkTestRepository {
       isGenerated: dto.isGenerated ?? false,
       jiraTicketId: dto.jiraTicketId,
 
-      skills: {
-        create: this.toSkillCreateInput(dto.skills),
-      },
-      subGroups: {
-        create: this.toSubGroupCreateInput(dto.subGroups),
-      },
-      abilityTaxons: {
-        create: this.toAbilityTaxonCreateInput(dto.abilityTaxons),
-      },
-      abilityTags: {
-        create: this.toAbilityTagCreateInput(dto.abilityTags),
-      },
-      domains: {
-        create: this.toDomainCreateInput(dto.domains),
-      },
-      subdomains: {
-        create: this.toSubdomainCreateInput(dto.subdomains),
-      },
+      skills: { create: this.toSkillCreateInput(dto.skills) },
+      abilityTags: { create: this.toAbilityTagCreateInput(dto.abilityTags) },
 
-      modalities: {
-        create: dto.modalities?.map((item, index) => ({
-          modality: item.modality,
-          direction: item.direction ?? 'input',
-          sortOrder: index,
-        })) ?? (dto.modality
-          ? [{ modality: dto.modality, direction: 'input', sortOrder: 0 }]
-          : []),
-      },
+      subGroups: { create: this.toFkJoinCreate(dto.subGroupIds, 'subGroupId') },
+      abilityTaxons: { create: this.toFkJoinCreate(dto.abilityTaxonIds, 'abilityTaxonId') },
+      domains: { create: this.toFkJoinCreate(dto.domainIds, 'domainId') },
+      subdomains: { create: this.toFkJoinCreate(dto.subdomainIds, 'subdomainId') },
+      modalities: { create: this.toFkJoinCreate(dto.modalityIds, 'modalityId') },
+      capabilities: { create: this.toFkJoinCreate(dto.capabilityIds, 'capabilityId') },
 
       examples: {
         create: dto.examples?.map((example, index) => ({
@@ -511,7 +447,7 @@ export class BenchmarkTestRepository implements IBenchmarkTestRepository {
           nameEn: subset.nameEn,
           description: subset.description,
           split: subset.split,
-          taskType: subset.taskType,
+          taskType: subset.taskTypeId ? { connect: { id: subset.taskTypeId } } : undefined,
           sizeInSamples: subset.sizeInSamples,
           medianSampleSizeWords: subset.medianSampleSizeWords,
           requestLenMin: subset.requestLengthDist?.min,
@@ -521,12 +457,8 @@ export class BenchmarkTestRepository implements IBenchmarkTestRepository {
           responseLenMedian: subset.responseLengthDist?.median,
           responseLenMax: subset.responseLengthDist?.max,
           sortOrder: index,
-          domains: {
-            create: this.toSubsetDomainCreateInput(subset.domains),
-          },
-          subdomains: {
-            create: this.toSubsetSubdomainCreateInput(subset.subdomains),
-          },
+          domains: { create: this.toSubsetFkJoinCreate(subset.domainIds, 'domainId') },
+          subdomains: { create: this.toSubsetFkJoinCreate(subset.subdomainIds, 'subdomainId') },
         })),
       },
     };
@@ -549,10 +481,20 @@ export class BenchmarkTestRepository implements IBenchmarkTestRepository {
       instructionsEn: dto.instructionsEn,
       codebaseName: dto.codebase?.name,
       codebaseUrl: dto.codebase?.url,
-      macroGroup: dto.macroGroup,
-      taskType: dto.taskType,
-      language: dto.language,
-      difficulty: dto.difficulty,
+
+      ...(dto.macroGroupId !== undefined
+        ? { macroGroup: { connect: { id: dto.macroGroupId } } }
+        : {}),
+      ...(dto.taskTypeId !== undefined
+        ? { taskType: { connect: { id: dto.taskTypeId } } }
+        : {}),
+      ...(dto.languageId !== undefined
+        ? { language: { connect: { id: dto.languageId } } }
+        : {}),
+      ...(dto.difficultyId !== undefined
+        ? { difficulty: { connect: { id: dto.difficultyId } } }
+        : {}),
+
       confidenceScore: dto.confidenceScore,
       confidentialityLevel: dto.confidentialityLevel,
       knowledgeLevel: dto.knowledgeLevel,
@@ -573,11 +515,6 @@ export class BenchmarkTestRepository implements IBenchmarkTestRepository {
       responseLenMin: dto.responseLengthDist?.min,
       responseLenMedian: dto.responseLengthDist?.median,
       responseLenMax: dto.responseLengthDist?.max,
-      fewShot: dto.fewShot,
-      rag: dto.rag,
-      tools: dto.tools,
-      reasoning: dto.reasoning,
-      longContext: dto.longContext,
       isDifficultyAutoCalculated: dto.isDifficultyAutoCalculated,
       difficultyCalculationComment: dto.difficultyCalculationComment,
       gigaMetricsCodebaseUrl: dto.gigaMetricsCodebaseUrl,
@@ -594,37 +531,23 @@ export class BenchmarkTestRepository implements IBenchmarkTestRepository {
     tx: Prisma.TransactionClient,
     id: string,
     data: UpdateBenchmarkTestDto
-  ) {
-    await this.replaceStringRelation(tx, 'benchmarkTestSkill', id, data.skills, 'skill');
-    await this.replaceStringRelation(tx, 'benchmarkTestSubGroup', id, data.subGroups, 'subGroup');
-    await this.replaceStringRelation(tx, 'benchmarkTestAbilityTaxon', id, data.abilityTaxons, 'taxon');
-    await this.replaceStringRelation(tx, 'benchmarkTestAbilityTag', id, data.abilityTags, 'tag');
-    await this.replaceStringRelation(tx, 'benchmarkTestDomain', id, data.domains, 'domain');
-    await this.replaceStringRelation(tx, 'benchmarkTestSubdomain', id, data.subdomains, 'subdomain');
+  ): Promise<void> {
+    await this.replaceStringSkill(tx, id, data.skills);
+    await this.replaceStringAbilityTag(tx, id, data.abilityTags);
+
+    await this.replaceFkSubGroup(tx, id, data.subGroupIds);
+    await this.replaceFkAbilityTaxon(tx, id, data.abilityTaxonIds);
+    await this.replaceFkDomain(tx, id, data.domainIds);
+    await this.replaceFkSubdomain(tx, id, data.subdomainIds);
+    await this.replaceFkModality(tx, id, data.modalityIds);
+    await this.replaceFkCapability(tx, id, data.capabilityIds);
+
     await this.replaceMetrics(tx, id, data.metrics);
-
-    if (data.modalities !== undefined || data.modality !== undefined) {
-      await tx.benchmarkTestModality.deleteMany({ where: { testId: id } });
-
-      const modalities = data.modalities?.map((item, index) => ({
-        testId: id,
-        modality: item.modality,
-        direction: item.direction ?? 'input',
-        sortOrder: index,
-      })) ?? (data.modality
-        ? [{ testId: id, modality: data.modality, direction: 'input' as const, sortOrder: 0 }]
-        : []);
-
-      if (modalities.length) {
-        await tx.benchmarkTestModality.createMany({ data: modalities });
-      }
-    }
 
     if (data.examples !== undefined) {
       await tx.benchmarkExample.deleteMany({
         where: { testId: id, subsetId: null },
       });
-
       if (data.examples.length) {
         await tx.benchmarkExample.createMany({
           data: data.examples.map((example, index) => ({
@@ -640,7 +563,6 @@ export class BenchmarkTestRepository implements IBenchmarkTestRepository {
 
     if (data.references !== undefined) {
       await tx.benchmarkReference.deleteMany({ where: { testId: id } });
-
       if (data.references.length) {
         await tx.benchmarkReference.createMany({
           data: data.references.map((reference, index) => ({
@@ -655,7 +577,6 @@ export class BenchmarkTestRepository implements IBenchmarkTestRepository {
 
     if (data.links !== undefined) {
       await tx.benchmarkLink.deleteMany({ where: { testId: id } });
-
       if (data.links.length) {
         await tx.benchmarkLink.createMany({
           data: data.links.map((link, index) => ({
@@ -675,12 +596,14 @@ export class BenchmarkTestRepository implements IBenchmarkTestRepository {
       for (const [index, subset] of data.subDatasets.entries()) {
         await tx.datasetSubset.create({
           data: {
-            testId: id,
+            test: { connect: { id } },
             name: subset.name,
             nameEn: subset.nameEn,
             description: subset.description,
             split: subset.split,
-            taskType: subset.taskType,
+            taskType: subset.taskTypeId
+              ? { connect: { id: subset.taskTypeId } }
+              : undefined,
             sizeInSamples: subset.sizeInSamples,
             medianSampleSizeWords: subset.medianSampleSizeWords,
             requestLenMin: subset.requestLengthDist?.min,
@@ -690,15 +613,11 @@ export class BenchmarkTestRepository implements IBenchmarkTestRepository {
             responseLenMedian: subset.responseLengthDist?.median,
             responseLenMax: subset.responseLengthDist?.max,
             sortOrder: index,
-            domains: {
-              create: this.toSubsetDomainCreateInput(subset.domains),
-            },
-            subdomains: {
-              create: this.toSubsetSubdomainCreateInput(subset.subdomains),
-            },
+            domains: { create: this.toSubsetFkJoinCreate(subset.domainIds, 'domainId') },
+            subdomains: { create: this.toSubsetFkJoinCreate(subset.subdomainIds, 'subdomainId') },
             examples: {
               create: subset.examples?.map((example, exampleIndex) => ({
-                testId: id,
+                test: { connect: { id } },
                 input: example.input,
                 output: example.output,
                 explanation: example.explanation,
@@ -711,116 +630,145 @@ export class BenchmarkTestRepository implements IBenchmarkTestRepository {
     }
   }
 
-  private async replaceStringRelation(
+  private async replaceStringSkill(
     tx: Prisma.TransactionClient,
-    model: keyof Prisma.TransactionClient,
     testId: string,
-    values: string[] | undefined,
-    field: string
-  ) {
+    values: string[] | undefined
+  ): Promise<void> {
     if (values === undefined) return;
+    await tx.benchmarkTestSkill.deleteMany({ where: { testId } });
+    if (!values.length) return;
+    await tx.benchmarkTestSkill.createMany({
+      data: values.map((skill, index) => ({ testId, skill, sortOrder: index })),
+    });
+  }
 
-    const delegate = tx[model] as any;
+  private async replaceStringAbilityTag(
+    tx: Prisma.TransactionClient,
+    testId: string,
+    values: string[] | undefined
+  ): Promise<void> {
+    if (values === undefined) return;
+    await tx.benchmarkTestAbilityTag.deleteMany({ where: { testId } });
+    if (!values.length) return;
+    await tx.benchmarkTestAbilityTag.createMany({
+      data: values.map((tag, index) => ({ testId, tag, sortOrder: index })),
+    });
+  }
 
-    await delegate.deleteMany({ where: { testId } });
+  private async replaceFkSubGroup(
+    tx: Prisma.TransactionClient,
+    testId: string,
+    ids: string[] | undefined
+  ): Promise<void> {
+    if (ids === undefined) return;
+    await tx.benchmarkTestSubGroup.deleteMany({ where: { testId } });
+    if (!ids.length) return;
+    await tx.benchmarkTestSubGroup.createMany({
+      data: ids.map((subGroupId, index) => ({ testId, subGroupId, sortOrder: index })),
+    });
+  }
 
-    if (values.length) {
-      await delegate.createMany({
-        data: values.map((value, index) => ({
-          testId,
-          [field]: value,
-          sortOrder: index,
-        })),
-      });
-    }
+  private async replaceFkAbilityTaxon(
+    tx: Prisma.TransactionClient,
+    testId: string,
+    ids: string[] | undefined
+  ): Promise<void> {
+    if (ids === undefined) return;
+    await tx.benchmarkTestAbilityTaxon.deleteMany({ where: { testId } });
+    if (!ids.length) return;
+    await tx.benchmarkTestAbilityTaxon.createMany({
+      data: ids.map((abilityTaxonId, index) => ({ testId, abilityTaxonId, sortOrder: index })),
+    });
+  }
+
+  private async replaceFkDomain(
+    tx: Prisma.TransactionClient,
+    testId: string,
+    ids: string[] | undefined
+  ): Promise<void> {
+    if (ids === undefined) return;
+    await tx.benchmarkTestDomain.deleteMany({ where: { testId } });
+    if (!ids.length) return;
+    await tx.benchmarkTestDomain.createMany({
+      data: ids.map((domainId, index) => ({ testId, domainId, sortOrder: index })),
+    });
+  }
+
+  private async replaceFkSubdomain(
+    tx: Prisma.TransactionClient,
+    testId: string,
+    ids: string[] | undefined
+  ): Promise<void> {
+    if (ids === undefined) return;
+    await tx.benchmarkTestSubdomain.deleteMany({ where: { testId } });
+    if (!ids.length) return;
+    await tx.benchmarkTestSubdomain.createMany({
+      data: ids.map((subdomainId, index) => ({ testId, subdomainId, sortOrder: index })),
+    });
+  }
+
+  private async replaceFkModality(
+    tx: Prisma.TransactionClient,
+    testId: string,
+    ids: string[] | undefined
+  ): Promise<void> {
+    if (ids === undefined) return;
+    await tx.benchmarkTestModality.deleteMany({ where: { testId } });
+    if (!ids.length) return;
+    await tx.benchmarkTestModality.createMany({
+      data: ids.map((modalityId, index) => ({ testId, modalityId, sortOrder: index })),
+    });
+  }
+
+  private async replaceFkCapability(
+    tx: Prisma.TransactionClient,
+    testId: string,
+    ids: string[] | undefined
+  ): Promise<void> {
+    if (ids === undefined) return;
+    await tx.benchmarkTestCapability.deleteMany({ where: { testId } });
+    if (!ids.length) return;
+    await tx.benchmarkTestCapability.createMany({
+      data: ids.map((capabilityId, index) => ({ testId, capabilityId, sortOrder: index })),
+    });
   }
 
   private toSkillCreateInput(
     values?: string[]
   ): Prisma.BenchmarkTestSkillCreateWithoutTestInput[] {
-    return (
-      values?.map((skill, index) => ({
-        skill,
-        sortOrder: index,
-      })) ?? []
-    );
-  }
-
-  private toSubGroupCreateInput(
-    values?: string[]
-  ): Prisma.BenchmarkTestSubGroupCreateWithoutTestInput[] {
-    return (
-      values?.map((subGroup, index) => ({
-        subGroup,
-        sortOrder: index,
-      })) ?? []
-    );
-  }
-
-  private toAbilityTaxonCreateInput(
-    values?: string[]
-  ): Prisma.BenchmarkTestAbilityTaxonCreateWithoutTestInput[] {
-    return (
-      values?.map((taxon, index) => ({
-        taxon,
-        sortOrder: index,
-      })) ?? []
-    );
+    return values?.map((skill, index) => ({ skill, sortOrder: index })) ?? [];
   }
 
   private toAbilityTagCreateInput(
     values?: string[]
   ): Prisma.BenchmarkTestAbilityTagCreateWithoutTestInput[] {
-    return (
-      values?.map((tag, index) => ({
-        tag,
-        sortOrder: index,
-      })) ?? []
-    );
+    return values?.map((tag, index) => ({ tag, sortOrder: index })) ?? [];
   }
 
-  private toDomainCreateInput(
-    values?: string[]
-  ): Prisma.BenchmarkTestDomainCreateWithoutTestInput[] {
+  private toFkJoinCreate<TFkField extends string>(
+    ids: string[] | undefined,
+    fkField: TFkField
+  ): Array<Record<TFkField, string> & { sortOrder: number }> {
     return (
-      values?.map((domain, index) => ({
-        domain,
+      ids?.map((id, index) => ({
+        [fkField]: id,
         sortOrder: index,
-      })) ?? []
-    );
+      })) as Array<Record<TFkField, string> & { sortOrder: number }>
+    ) ?? [];
   }
 
-  private toSubdomainCreateInput(
-    values?: string[]
-  ): Prisma.BenchmarkTestSubdomainCreateWithoutTestInput[] {
-    return (
-      values?.map((subdomain, index) => ({
-        subdomain,
-        sortOrder: index,
-      })) ?? []
-    );
-  }
 
-  private toSubsetDomainCreateInput(
-    values?: string[]
-  ): Prisma.DatasetSubsetDomainCreateWithoutSubsetInput[] {
+  private toSubsetFkJoinCreate<TFkField extends string>(
+    ids: string[] | undefined,
+    fkField: TFkField
+  ): Array<Record<TFkField, string> & { sortOrder: number }> {
     return (
-      values?.map((domain, index) => ({
-        domain,
+      ids?.map((id, index) => ({
+        [fkField]: id,
         sortOrder: index,
-      })) ?? []
-    );
-  }
-
-  private toSubsetSubdomainCreateInput(
-    values?: string[]
-  ): Prisma.DatasetSubsetSubdomainCreateWithoutSubsetInput[] {
-    return (
-      values?.map((subdomain, index) => ({
-        subdomain,
-        sortOrder: index,
-      })) ?? []
-    );
+      })) as Array<Record<TFkField, string> & { sortOrder: number }>
+    ) ?? [];
   }
 
   private async replaceMetrics(
@@ -830,9 +778,7 @@ export class BenchmarkTestRepository implements IBenchmarkTestRepository {
   ): Promise<void> {
     if (metricNames === undefined) return;
 
-    await tx.benchmarkTestMetric.deleteMany({
-      where: { testId },
-    });
+    await tx.benchmarkTestMetric.deleteMany({ where: { testId } });
 
     if (!metricNames.length) return;
 
@@ -846,23 +792,15 @@ export class BenchmarkTestRepository implements IBenchmarkTestRepository {
         create: {
           name,
           displayName: name,
-          priority: {
-            connect: { id: priorityId },
-          },
-          direction: {
-            connect: { id: directionId },
-          },
+          priority: { connect: { id: priorityId } },
+          direction: { connect: { id: directionId } },
           metadata: {},
         },
         select: { id: true },
       });
 
       await tx.benchmarkTestMetric.create({
-        data: {
-          testId,
-          metricId: metric.id,
-          sortOrder: index,
-        },
+        data: { testId, metricId: metric.id, sortOrder: index },
       });
     }
   }
@@ -892,9 +830,6 @@ export class BenchmarkTestRepository implements IBenchmarkTestRepository {
       select: { id: true },
     });
 
-    return {
-      priorityId: priority.id,
-      directionId: direction.id,
-    };
+    return { priorityId: priority.id, directionId: direction.id };
   }
 }

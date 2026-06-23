@@ -14,13 +14,7 @@ import {
   ValidateNested,
 } from 'class-validator';
 import { SortDirection } from '@/common/enums/sortDirection.enum';
-import {
-  BenchmarkDifficulty,
-  BenchmarkLanguage,
-  BenchmarkModality,
-  BenchmarkTaskType,
-  BenchmarkValidationStatus,
-} from '@/generated/prisma/client';
+import { BenchmarkValidationStatus } from '@/generated/prisma/client';
 
 export class ExternalNumberRangeDto {
   @ApiPropertyOptional({ example: 100 })
@@ -64,20 +58,20 @@ export class ExternalBenchmarkTestFiltersDto {
   @IsString()
   macroGroup?: string;
 
-  @ApiPropertyOptional({ enum: BenchmarkTaskType })
+  @ApiPropertyOptional({ example: 'MultipleChoice' })
   @IsOptional()
-  @IsEnum(BenchmarkTaskType)
-  taskType?: BenchmarkTaskType;
+  @IsString()
+  taskType?: string;
 
-  @ApiPropertyOptional({ enum: BenchmarkLanguage })
+  @ApiPropertyOptional({ example: 'ru' })
   @IsOptional()
-  @IsEnum(BenchmarkLanguage)
-  language?: BenchmarkLanguage;
+  @IsString()
+  language?: string;
 
-  @ApiPropertyOptional({ enum: BenchmarkDifficulty })
+  @ApiPropertyOptional({ example: 'higher' })
   @IsOptional()
-  @IsEnum(BenchmarkDifficulty)
-  difficulty?: BenchmarkDifficulty;
+  @IsString()
+  difficulty?: string;
 
   @ApiPropertyOptional({ enum: BenchmarkValidationStatus })
   @IsOptional()
@@ -98,31 +92,6 @@ export class ExternalBenchmarkTestFiltersDto {
   @IsOptional()
   @IsString()
   importance?: string;
-
-  @ApiPropertyOptional({ example: true })
-  @IsOptional()
-  @IsBoolean()
-  fewShot?: boolean;
-
-  @ApiPropertyOptional({ example: false })
-  @IsOptional()
-  @IsBoolean()
-  rag?: boolean;
-
-  @ApiPropertyOptional({ example: false })
-  @IsOptional()
-  @IsBoolean()
-  tools?: boolean;
-
-  @ApiPropertyOptional({ example: true })
-  @IsOptional()
-  @IsBoolean()
-  reasoning?: boolean;
-
-  @ApiPropertyOptional({ example: false })
-  @IsOptional()
-  @IsBoolean()
-  longContext?: boolean;
 
   @ApiPropertyOptional({ example: false })
   @IsOptional()
@@ -168,11 +137,11 @@ export class ExternalBenchmarkTestFiltersDto {
   @IsString({ each: true })
   subdomains?: string[];
 
-  @ApiPropertyOptional({ enum: BenchmarkModality, isArray: true })
+  @ApiPropertyOptional({ type: [String], example: ['text'] })
   @IsOptional()
   @IsArray()
-  @IsEnum(BenchmarkModality, { each: true })
-  modalities?: BenchmarkModality[];
+  @IsString({ each: true })
+  modalities?: string[];
 
   @ApiPropertyOptional({ type: [String], example: ['Accuracy'] })
   @IsOptional()

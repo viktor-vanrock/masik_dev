@@ -7,11 +7,13 @@ import {
 import { InfiniteDataResponseType } from '@/common/types/infiniteDataResponse.type';
 import { BenchmarkTestMapper } from './benchmark-test.mapper';
 import { BenchmarkTestQueryDto } from './dto/benchmarkTestQuery.dto';
-import { CreateBenchmarkTestDto } from './dto/createBenchmarkTest.dto';
+import {
+  CreateBenchmarkTestDto,
+  CreateSubDatasetDto,
+} from './dto/createBenchmarkTest.dto';
 import { UpdateBenchmarkTestDto } from './dto/updateBenchmarkTest.dto';
 import { IBenchmarkTestRepository } from './repository/benchmark-test.repository.interface';
-import { BenchmarkType, BenchmarkTestFilterOptionsType } from './types';
-
+import { BenchmarkTestFilterOptionsType, BenchmarkType } from './types';
 
 @Injectable()
 export class BenchmarkTestService {
@@ -36,7 +38,6 @@ export class BenchmarkTestService {
     };
   }
 
-
   async findBenchmarkById(id: string): Promise<BenchmarkType> {
     this.logger.debug(`Finding benchmark by id="${id}"`);
 
@@ -50,12 +51,11 @@ export class BenchmarkTestService {
     return this.benchmarkTestMapper.toDto(benchmark);
   }
 
-  async createBenchmark(
-    dto: CreateBenchmarkTestDto
-  ): Promise<BenchmarkType> {
+  async createBenchmark(dto: CreateBenchmarkTestDto): Promise<BenchmarkType> {
     this.logger.debug('Creating benchmark');
 
-    const benchmark = await this.benchmarkTestRepository.createBenchmark(dto);
+    const normalized = this.normalizeCreate(dto);
+    const benchmark = await this.benchmarkTestRepository.createBenchmark(normalized);
 
     this.logger.log(`Benchmark created successfully: id="${benchmark.id}"`);
 
@@ -76,9 +76,10 @@ export class BenchmarkTestService {
       throw new NotFoundException(`Benchmark with id "${id}" was not found`);
     }
 
+    const normalized = this.normalizeUpdate(dto);
     const benchmark = await this.benchmarkTestRepository.updateBenchmarkById(
       id,
-      dto
+      normalized
     );
 
     this.logger.log(`Benchmark updated successfully: id="${benchmark.id}"`);
@@ -104,7 +105,58 @@ export class BenchmarkTestService {
 
   async getFilterOptions(): Promise<BenchmarkTestFilterOptionsType> {
     this.logger.debug('Getting catalog filter options');
-
     return this.benchmarkTestRepository.getFilterOptions();
+  }
+
+  // ─────────────────────────────────────────────────────────────────────
+  // Normalization
+  //
+  // Deduplicate every m2m id array (and the nested subDataset arrays) so
+  // accidental client duplicates don't violate the composite PK on the
+  // join tables. Validator and repository both rely on already-unique
+  // arrays — keeping the dedup in a single service-level pass is the
+  // cleanest place per ticket §4.11.
+  // ─────────────────────────────────────────────────────────────────────
+
+  private normalizeCreate(dto: CreateBenchmarkTestDto): CreateBenchmarkTestDto {
+    return {
+      ...dto,
+      ...this.dedupTopLevelIds(dto),
+      subDatasets: dto.subDatasets?.map((s) => this.dedupSubsetIds(s)),
+    };
+  }
+
+  private normalizeUpdate(dto: UpdateBenchmarkTestDto): UpdateBenchmarkTestDto {
+    return {
+      ...dto,
+      ...this.dedupTopLevelIds(dto),
+      subDatasets: dto.subDatasets?.map((s) => this.dedupSubsetIds(s)),
+    };
+  }
+
+  private dedupTopLevelIds(
+    dto: CreateBenchmarkTestDto | UpdateBenchmarkTestDto
+  ): Partial<CreateBenchmarkTestDto> {
+    return {
+      subGroupIds: this.unique(dto.subGroupIds),
+      abilityTaxonIds: this.unique(dto.abilityTaxonIds),
+      domainIds: this.unique(dto.domainIds),
+      subdomainIds: this.unique(dto.subdomainIds),
+      modalityIds: this.unique(dto.modalityIds),
+      capabilityIds: this.unique(dto.capabilityIds),
+    };
+  }
+
+  private dedupSubsetIds(subset: CreateSubDatasetDto): CreateSubDatasetDto {
+    return {
+      ...subset,
+      domainIds: this.unique(subset.domainIds),
+      subdomainIds: this.unique(subset.subdomainIds),
+    };
+  }
+
+  private unique(ids: string[] | undefined): string[] | undefined {
+    if (ids === undefined) return undefined;
+    return [...new Set(ids)];
   }
 }

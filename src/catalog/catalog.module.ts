@@ -6,14 +6,17 @@ import { benchmarkRepositoryProvider } from './benchmark/repository/benchmark.re
 import { BenchmarkTestController } from './benchmark-test/benchmark-test.controller';
 import { BenchmarkTestMapper } from './benchmark-test/benchmark-test.mapper';
 import { BenchmarkTestService } from './benchmark-test/benchmark-test.service';
+import { DictionaryValidator } from './benchmark-test/dictionary-validator';
 import { BenchmarkTestRepository } from './benchmark-test/repository/benchmark-test.repository';
 import { benchmarkTestRepositoryProvider } from './benchmark-test/repository/benchmark-test.repository.provider';
 import { CatalogController } from './catalog-view/catalog.controller';
 import { CatalogService } from './catalog-view/catalog.service';
 import { catalogRepositoryProvider } from './catalog-view/repository/catalog.repository.provider';
+import { SettingsModule } from './settings/settings.module';
 
 
 @Module({
+  imports: [SettingsModule],
   controllers: [
     BenchmarkController,
     CatalogController,
@@ -24,12 +27,18 @@ import { catalogRepositoryProvider } from './catalog-view/repository/catalog.rep
     BenchmarkTestMapper,
     BenchmarkTestRepository,
     benchmarkTestRepositoryProvider,
+    DictionaryValidator,
     BenchmarkService,
     BenchmarkMapper,
     benchmarkRepositoryProvider,
     CatalogService,
     catalogRepositoryProvider,
   ],
-  exports: [BenchmarkTestService, BenchmarkService, CatalogService],
+  exports: [
+    BenchmarkTestService,
+    BenchmarkService,
+    CatalogService,
+    SettingsModule,
+  ],
 })
 export class CatalogModule {}

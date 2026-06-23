@@ -22,6 +22,7 @@ import {
   ApiTags,
   ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
+import { Public } from '@/common/decorators/public.decorator';
 import { Roles } from '@/common/decorators/role.decorator';
 import { Role } from '@/common/enums/role.enum';
 import { BenchmarkTestService } from './benchmark-test.service';
@@ -36,33 +37,36 @@ import { UpdateBenchmarkTestDto } from './dto/updateBenchmarkTest.dto';
 export class BenchmarkTestController {
   constructor(private readonly benchmarkTestService: BenchmarkTestService) {}
 
+  @Public()
   @Get()
   @ApiOperation({
     summary: 'Get benchmark catalog (flat)',
     description:
-      'Returns paginated BenchmarkTest cards mapped to frontend BenchmarkType. Supports search, taxonomy filters, sorting and pagination. New optional `suiteIds[]` query param filters tests by parent Benchmark suite ids.',
+      'Returns paginated BenchmarkTest cards mapped to frontend BenchmarkType. Supports search, id-based taxonomy filters, sorting and pagination. Optional `suiteIds[]` query param filters tests by parent Benchmark suite ids. Public — no JWT required.',
   })
   @ApiOkResponse({ description: 'Paginated catalog response' })
   async findAllBenchmark(@Query() query: BenchmarkTestQueryDto) {
     return await this.benchmarkTestService.findAllBenchmark(query);
   }
 
+  @Public()
   @Get('filters/options')
   @ApiOperation({
     summary: 'Get catalog filter options',
     description:
-      'Returns available filter values from active BenchmarkTest records: domains, skills, ability tags, task types, modalities and others.',
+      'Returns available filter values: FK-backed dimensions as { id, name, nameEn }[] (sub-groups carry macroGroupId, subdomains carry domainId); skills and abilityTags stay string[]. Public — no JWT required.',
   })
   @ApiOkResponse({ description: 'Filter options' })
   async getFilterOptions() {
     return await this.benchmarkTestService.getFilterOptions();
   }
 
+  @Public()
   @Get(':id')
   @ApiOperation({
     summary: 'Get benchmark test by id',
     description:
-      'Returns one BenchmarkTest mapped to frontend BenchmarkType, including taxonomy, links, instructions and metric scores.',
+      'Returns one BenchmarkTest mapped to frontend BenchmarkType, including taxonomy, links, instructions and metric scores. Public — no JWT required.',
   })
   @ApiOkResponse({ description: 'BenchmarkTest' })
   @ApiBadRequestResponse({ description: 'Invalid UUID' })
