@@ -153,19 +153,19 @@ export class ExternalBenchmarkTestsService {
     }
 
     if (this.hasText(filters.macroGroup)) {
-      where.macroGroup = filters.macroGroup;
+      where.macroGroup = { name: { contains: filters.macroGroup, mode: 'insensitive' } };
     }
 
-    if (filters.taskType !== undefined && filters.taskType !== null) {
-      where.taskType = filters.taskType;
+    if (this.hasText(filters.taskType)) {
+      where.taskType = { name: { contains: filters.taskType, mode: 'insensitive' } };
     }
 
-    if (filters.language !== undefined && filters.language !== null) {
-      where.language = filters.language;
+    if (this.hasText(filters.language)) {
+      where.language = { name: { contains: filters.language, mode: 'insensitive' } };
     }
 
-    if (filters.difficulty !== undefined && filters.difficulty !== null) {
-      where.difficulty = filters.difficulty;
+    if (this.hasText(filters.difficulty)) {
+      where.difficulty = { name: { contains: filters.difficulty, mode: 'insensitive' } };
     }
 
     if (
@@ -188,26 +188,6 @@ export class ExternalBenchmarkTestsService {
       where.importance = filters.importance;
     }
 
-    if (filters.fewShot !== undefined && filters.fewShot !== null) {
-      where.fewShot = filters.fewShot;
-    }
-
-    if (filters.rag !== undefined && filters.rag !== null) {
-      where.rag = filters.rag;
-    }
-
-    if (filters.tools !== undefined && filters.tools !== null) {
-      where.tools = filters.tools;
-    }
-
-    if (filters.reasoning !== undefined && filters.reasoning !== null) {
-      where.reasoning = filters.reasoning;
-    }
-
-    if (filters.longContext !== undefined && filters.longContext !== null) {
-      where.longContext = filters.longContext;
-    }
-
     if (filters.isGenerated !== undefined && filters.isGenerated !== null) {
       where.isGenerated = filters.isGenerated;
     }
@@ -223,7 +203,7 @@ export class ExternalBenchmarkTestsService {
     if (filters.abilityTaxons?.length) {
       where.abilityTaxons = {
         some: {
-          taxon: { in: filters.abilityTaxons },
+          abilityTaxon: { name: { in: filters.abilityTaxons } },
         },
       };
     }
@@ -239,7 +219,7 @@ export class ExternalBenchmarkTestsService {
     if (filters.subGroups?.length) {
       where.subGroups = {
         some: {
-          subGroup: { in: filters.subGroups },
+          subGroup: { name: { in: filters.subGroups } },
         },
       };
     }
@@ -247,7 +227,7 @@ export class ExternalBenchmarkTestsService {
     if (filters.domains?.length) {
       where.domains = {
         some: {
-          domain: { in: filters.domains },
+          domain: { name: { in: filters.domains } },
         },
       };
     }
@@ -255,7 +235,7 @@ export class ExternalBenchmarkTestsService {
     if (filters.subdomains?.length) {
       where.subdomains = {
         some: {
-          subdomain: { in: filters.subdomains },
+          subdomain: { name: { in: filters.subdomains } },
         },
       };
     }
@@ -263,7 +243,7 @@ export class ExternalBenchmarkTestsService {
     if (filters.modalities?.length) {
       where.modalities = {
         some: {
-          modality: { in: filters.modalities },
+          modality: { name: { in: filters.modalities } },
         },
       };
     }
@@ -321,10 +301,10 @@ export class ExternalBenchmarkTestsService {
         return { sizeInSamples: direction };
 
       case ExternalBenchmarkTestSortColumn.Difficulty:
-        return { difficulty: direction };
+        return { difficulty: { name: direction } };
 
       case ExternalBenchmarkTestSortColumn.Language:
-        return { language: direction };
+        return { language: { name: direction } };
 
       case ExternalBenchmarkTestSortColumn.UpdatedAt:
         return { updatedAt: direction };
@@ -387,39 +367,39 @@ export class ExternalBenchmarkTestsService {
       }
 
       case ExternalBenchmarkTestField.MacroGroup: {
-        const rows = await this.prisma.benchmarkTest.findMany({
-          where: activeTestWhere,
-          distinct: ['macroGroup'],
-          select: { macroGroup: true },
+        const rows = await this.prisma.dictMacroGroup.findMany({
+          where: { deletedAt: null },
+          select: { name: true },
+          orderBy: { name: 'asc' },
         });
-        return this.cleanSort(rows.map((row) => row.macroGroup));
+        return rows.map((r) => r.name);
       }
 
       case ExternalBenchmarkTestField.TaskType: {
-        const rows = await this.prisma.benchmarkTest.findMany({
-          where: activeTestWhere,
-          distinct: ['taskType'],
-          select: { taskType: true },
+        const rows = await this.prisma.dictTaskType.findMany({
+          where: { deletedAt: null },
+          select: { name: true },
+          orderBy: { name: 'asc' },
         });
-        return this.cleanSort(rows.map((row) => row.taskType));
+        return rows.map((r) => r.name);
       }
 
       case ExternalBenchmarkTestField.Language: {
-        const rows = await this.prisma.benchmarkTest.findMany({
-          where: activeTestWhere,
-          distinct: ['language'],
-          select: { language: true },
+        const rows = await this.prisma.dictLanguage.findMany({
+          where: { deletedAt: null },
+          select: { name: true },
+          orderBy: { name: 'asc' },
         });
-        return this.cleanSort(rows.map((row) => row.language));
+        return rows.map((r) => r.name);
       }
 
       case ExternalBenchmarkTestField.Difficulty: {
-        const rows = await this.prisma.benchmarkTest.findMany({
-          where: activeTestWhere,
-          distinct: ['difficulty'],
-          select: { difficulty: true },
+        const rows = await this.prisma.dictDifficulty.findMany({
+          where: { deletedAt: null },
+          select: { name: true },
+          orderBy: { name: 'asc' },
         });
-        return this.cleanSort(rows.map((row) => row.difficulty));
+        return rows.map((r) => r.name);
       }
 
       case ExternalBenchmarkTestField.KnowledgeLevel: {
@@ -458,21 +438,6 @@ export class ExternalBenchmarkTestsService {
         return this.cleanSort(rows.map((row) => row.validationStatus));
       }
 
-      case ExternalBenchmarkTestField.FewShot:
-        return [false, true];
-
-      case ExternalBenchmarkTestField.Rag:
-        return [false, true];
-
-      case ExternalBenchmarkTestField.Tools:
-        return [false, true];
-
-      case ExternalBenchmarkTestField.Reasoning:
-        return [false, true];
-
-      case ExternalBenchmarkTestField.LongContext:
-        return [false, true];
-
       case ExternalBenchmarkTestField.IsGenerated:
         return [false, true];
 
@@ -486,12 +451,12 @@ export class ExternalBenchmarkTestsService {
       }
 
       case ExternalBenchmarkTestField.AbilityTaxons: {
-        const rows = await this.prisma.benchmarkTestAbilityTaxon.findMany({
-          where: activeRelationWhere,
-          distinct: ['taxon'],
-          select: { taxon: true },
+        const rows = await this.prisma.dictAbilityTaxon.findMany({
+          where: { deletedAt: null },
+          select: { name: true },
+          orderBy: { name: 'asc' },
         });
-        return this.cleanSort(rows.map((row) => row.taxon));
+        return rows.map((r) => r.name);
       }
 
       case ExternalBenchmarkTestField.AbilityTags: {
@@ -504,39 +469,39 @@ export class ExternalBenchmarkTestsService {
       }
 
       case ExternalBenchmarkTestField.SubGroups: {
-        const rows = await this.prisma.benchmarkTestSubGroup.findMany({
-          where: activeRelationWhere,
-          distinct: ['subGroup'],
-          select: { subGroup: true },
+        const rows = await this.prisma.dictSubGroup.findMany({
+          where: { deletedAt: null },
+          select: { name: true },
+          orderBy: { name: 'asc' },
         });
-        return this.cleanSort(rows.map((row) => row.subGroup));
+        return rows.map((r) => r.name);
       }
 
       case ExternalBenchmarkTestField.Domains: {
-        const rows = await this.prisma.benchmarkTestDomain.findMany({
-          where: activeRelationWhere,
-          distinct: ['domain'],
-          select: { domain: true },
+        const rows = await this.prisma.dictDomain.findMany({
+          where: { deletedAt: null },
+          select: { name: true },
+          orderBy: { name: 'asc' },
         });
-        return this.cleanSort(rows.map((row) => row.domain));
+        return rows.map((r) => r.name);
       }
 
       case ExternalBenchmarkTestField.Subdomains: {
-        const rows = await this.prisma.benchmarkTestSubdomain.findMany({
-          where: activeRelationWhere,
-          distinct: ['subdomain'],
-          select: { subdomain: true },
+        const rows = await this.prisma.dictSubdomain.findMany({
+          where: { deletedAt: null },
+          select: { name: true },
+          orderBy: { name: 'asc' },
         });
-        return this.cleanSort(rows.map((row) => row.subdomain));
+        return rows.map((r) => r.name);
       }
 
       case ExternalBenchmarkTestField.Modalities: {
-        const rows = await this.prisma.benchmarkTestModality.findMany({
-          where: activeRelationWhere,
-          distinct: ['modality'],
-          select: { modality: true },
+        const rows = await this.prisma.dictModality.findMany({
+          where: { deletedAt: null },
+          select: { name: true },
+          orderBy: { name: 'asc' },
         });
-        return this.cleanSort(rows.map((row) => row.modality));
+        return rows.map((r) => r.name);
       }
 
       case ExternalBenchmarkTestField.MetricNames: {

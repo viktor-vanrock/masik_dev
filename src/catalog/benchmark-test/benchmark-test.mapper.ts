@@ -1,12 +1,14 @@
-import { InternalServerErrorException, Injectable } from '@nestjs/common';
-import { BenchmarkTestWithRelations, BenchmarkType, BenchTestField, SubDatasetType } from './types';
+import { Injectable } from '@nestjs/common';
+import { DictionaryRefType } from '../settings/dictionary.types';
+import {
+  BenchmarkTestWithRelations,
+  BenchmarkType,
+  SubDatasetType,
+} from './types';
 
 @Injectable()
 export class BenchmarkTestMapper {
   toDto(test: BenchmarkTestWithRelations): BenchmarkType {
-    const firstInputModality =
-      test.modalities.find((item) => 'input' === item.direction) ?? test.modalities[0];
-
     return {
       id: test.id,
       suiteId: test.benchmarkId,
@@ -47,19 +49,27 @@ export class BenchmarkTestMapper {
         url: item.url,
       })),
 
-      macroGroup: test.macroGroup ?? '',
-      subGroups: test.subGroups.map((item) => item.subGroup),
-      abilityTaxons: test.abilityTaxons.map((item) => item.taxon),
+      // ── Dictionary refs (single FKs) ──
+      macroGroup: this.toRef(test.macroGroup),
+      taskType: this.toRef(test.taskType),
+      language: this.toRef(test.language),
+      difficulty: this.toRef(test.difficulty),
+
+      // ── Dictionary refs (m2m) ──
+      subGroups: test.subGroups.map((item) => this.requireRef(item.subGroup)),
+      abilityTaxons: test.abilityTaxons.map((item) =>
+        this.requireRef(item.abilityTaxon)
+      ),
+      domains: test.domains.map((item) => this.requireRef(item.domain)),
+      subdomains: test.subdomains.map((item) => this.requireRef(item.subdomain)),
+      modalities: test.modalities.map((item) => this.requireRef(item.modality)),
+      capabilities: test.capabilities.map((item) =>
+        this.requireRef(item.capability)
+      ),
+
+      // ── Still-string m2m (untouched, see ticket §7) ──
       abilityTags: test.abilityTags.map((item) => item.tag),
       skills: test.skills.map((item) => item.skill),
-
-      modality: this.requireValue(firstInputModality?.modality, BenchTestField.Modality, test.id),
-      modalities: test.modalities.map((item) => item.modality),
-
-      taskType: this.requireValue(test.taskType, BenchTestField.TaskType, test.id),
-
-      domains: test.domains.map((item) => item.domain),
-      subdomains: test.subdomains.map((item) => item.subdomain),
 
       sizeInSamples: test.sizeInSamples ?? 0,
       medianSampleSizeWords: test.medianSampleSizeWords ?? 0,
@@ -76,9 +86,6 @@ export class BenchmarkTestMapper {
         max: test.responseLenMax ?? 0,
       },
 
-      language: this.requireValue(test.language, BenchTestField.Language, test.id),
-      difficulty: this.requireValue(test.difficulty, BenchTestField.Difficulty, test.id),
-
       confidenceScore: test.confidenceScore ?? undefined,
       confidentialityLevel: test.confidentialityLevel ?? undefined,
       knowledgeLevel: test.knowledgeLevel ?? undefined,
@@ -94,12 +101,6 @@ export class BenchmarkTestMapper {
 
       recommendedMetricsDescription: test.recommendedMetricsDescription ?? undefined,
       requiredGigaChatQualityLevel: test.requiredGigaChatQualityLevel ?? undefined,
-
-      fewShot: test.fewShot,
-      rag: test.rag,
-      tools: test.tools,
-      reasoning: test.reasoning,
-      longContext: test.longContext,
 
       scores: this.toPrimaryScores(test),
 
@@ -121,6 +122,27 @@ export class BenchmarkTestMapper {
     return tests.map((test) => this.toDto(test));
   }
 
+  /**
+   * Convert a nullable dictionary relation into a DictionaryRefType. Returns
+   * null when the FK itself is null on the test row. Used for single-FK fields.
+   */
+  private toRef(
+    value: DictionaryRefType | null | undefined
+  ): DictionaryRefType | null {
+    if (!value) return null;
+    return { id: value.id, name: value.name, nameEn: value.nameEn };
+  }
+
+  /**
+   * Variant used for m2m join rows, where the related dictionary is always
+   * present (Prisma include guarantees it). Throws via plain assertion if
+   * the include shape is broken.
+   */
+  private requireRef(value: DictionaryRefType): DictionaryRefType {
+    if (!value) throw new Error('BUG: m2m Prisma include returned no relation — check benchmarkTestFullInclude');
+    return { id: value.id, name: value.name, nameEn: value.nameEn };
+  }
+
   private toPrimaryScores(test: BenchmarkTestWithRelations) {
     const byModel = new Map<
       string,
@@ -136,9 +158,9 @@ export class BenchmarkTestMapper {
       }
     >();
 
-    const primaryResults = test.metricResults.filter((result) => {
-      return 'primary' === result.metric.priority?.code;
-    });
+    const primaryResults = test.metricResults.filter(
+      (result) => 'primary' === result.metric.priority?.code
+    );
 
     const results = primaryResults.length ? primaryResults : test.metricResults;
 
@@ -168,10 +190,12 @@ export class BenchmarkTestMapper {
       name: subset.name,
       nameEn: subset.nameEn ?? subset.name,
       description: subset.description ?? undefined,
-      domains: subset.domains.map((item) => item.domain),
-      subdomains: subset.subdomains.map((item) => item.subdomain),
+      domains: subset.domains.map((item) => this.requireRef(item.domain)),
+      subdomains: subset.subdomains.map((item) =>
+        this.requireRef(item.subdomain)
+      ),
       sizeInSamples: subset.sizeInSamples ?? 0,
-      taskType: subset.taskType ?? undefined,
+      taskType: this.toRef(subset.taskType),
       examples: subset.examples.map((example) => ({
         input: example.input,
         output: example.output,
@@ -179,19 +203,5 @@ export class BenchmarkTestMapper {
       })),
       scores: [],
     };
-  }
-
-  private requireValue<T>(
-    value: T | null | undefined,
-    field: BenchTestField,
-    testId: string
-  ): T {
-    if (null === value || value === undefined) {
-      throw new InternalServerErrorException(
-        `Benchmark test "${testId}" has no required field "${field}"`
-      );
-    }
-
-    return value;
   }
 }

@@ -17,14 +17,6 @@ export class ExternalBenchmarkDto {
   descriptionEn?: string;
 }
 
-export class ExternalTaxonomyModalityDto {
-  @ApiProperty({ example: 'text' })
-  modality!: string;
-
-  @ApiProperty({ example: 'input' })
-  direction!: string;
-}
-
 export class ExternalBenchmarkTestTaxonomyDto {
   @ApiPropertyOptional({ example: 'Text Foundational Capabilities' })
   macroGroup?: string;
@@ -47,8 +39,8 @@ export class ExternalBenchmarkTestTaxonomyDto {
   @ApiProperty({ type: [String], example: ['Алгебра'] })
   subdomains!: string[];
 
-  @ApiProperty({ type: [ExternalTaxonomyModalityDto] })
-  modalities!: ExternalTaxonomyModalityDto[];
+  @ApiProperty({ type: [String], example: ['text'] })
+  modalities!: string[];
 }
 
 export class ExternalMetricDto {
@@ -134,21 +126,6 @@ export class ExternalBenchmarkTestDto {
 
   @ApiPropertyOptional({ example: 45 })
   medianSampleSizeWords?: number;
-
-  @ApiPropertyOptional({ example: true })
-  fewShot?: boolean;
-
-  @ApiPropertyOptional({ example: false })
-  rag?: boolean;
-
-  @ApiPropertyOptional({ example: false })
-  tools?: boolean;
-
-  @ApiPropertyOptional({ example: true })
-  reasoning?: boolean;
-
-  @ApiPropertyOptional({ example: false })
-  longContext?: boolean;
 
   @ApiPropertyOptional({ example: 'validation' })
   validationStatus?: string;

@@ -23,33 +23,24 @@ export class ExternalBenchmarkTestsMapper {
       shortDescription: test.shortDescription ?? undefined,
       taskDescription: test.taskDescription ?? undefined,
 
-      taskType: test.taskType ?? undefined,
-      language: test.language ?? undefined,
-      difficulty: test.difficulty ?? undefined,
+      taskType: test.taskType?.name ?? undefined,
+      language: test.language?.name ?? undefined,
+      difficulty: test.difficulty?.name ?? undefined,
 
       sizeInSamples: test.sizeInSamples ?? undefined,
       medianSampleSizeWords: test.medianSampleSizeWords ?? undefined,
 
-      fewShot: test.fewShot,
-      rag: test.rag,
-      tools: test.tools,
-      reasoning: test.reasoning,
-      longContext: test.longContext,
-
       validationStatus: test.validationStatus ?? undefined,
 
       taxonomy: {
-        macroGroup: test.macroGroup ?? undefined,
-        subGroups: test.subGroups.map((item) => item.subGroup),
+        macroGroup: test.macroGroup?.name ?? undefined,
+        subGroups: test.subGroups.map((item) => item.subGroup.name),
         skills: test.skills.map((item) => item.skill),
-        abilityTaxons: test.abilityTaxons.map((item) => item.taxon),
+        abilityTaxons: test.abilityTaxons.map((item) => item.abilityTaxon.name),
         abilityTags: test.abilityTags.map((item) => item.tag),
-        domains: test.domains.map((item) => item.domain),
-        subdomains: test.subdomains.map((item) => item.subdomain),
-        modalities: test.modalities.map((item) => ({
-          modality: item.modality,
-          direction: item.direction,
-        })),
+        domains: test.domains.map((item) => item.domain.name),
+        subdomains: test.subdomains.map((item) => item.subdomain.name),
+        modalities: test.modalities.map((item) => item.modality.name),
       },
 
       metrics: test.metrics.map((item) => ({

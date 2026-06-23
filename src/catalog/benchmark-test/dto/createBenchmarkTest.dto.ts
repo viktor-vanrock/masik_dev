@@ -1,4 +1,4 @@
-import { ApiProperty } from '@nestjs/swagger';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import {
   IsArray,
@@ -15,12 +15,7 @@ import {
   ValidateNested,
 } from 'class-validator';
 import {
-  BenchmarkDifficulty,
-  BenchmarkLanguage,
   BenchmarkLinkType,
-  BenchmarkModality,
-  BenchmarkModalityDirection,
-  BenchmarkTaskType,
   BenchmarkValidationStatus,
 } from '@/generated/prisma/client';
 
@@ -29,10 +24,7 @@ export class BenchmarkCodebaseDto {
   @IsOptional()
   name?: string;
 
-  @IsUrl({
-    require_tld: false,
-    require_protocol: true,
-  })
+  @IsUrl({ require_tld: false, require_protocol: true })
   url!: string;
 }
 
@@ -69,10 +61,7 @@ export class BenchmarkReferenceDto {
   @IsNotEmpty()
   title!: string;
 
-  @IsUrl({
-    require_tld: false,
-    require_protocol: true,
-  })
+  @IsUrl({ require_tld: false, require_protocol: true })
   url!: string;
 }
 
@@ -84,20 +73,8 @@ export class BenchmarkLinkDto {
   @IsNotEmpty()
   title!: string;
 
-  @IsUrl({
-    require_tld: false,
-    require_protocol: true,
-  })
+  @IsUrl({ require_tld: false, require_protocol: true })
   url!: string;
-}
-
-export class BenchmarkModalityDto {
-  @IsEnum(BenchmarkModality)
-  modality!: BenchmarkModality;
-
-  @IsEnum(BenchmarkModalityDirection)
-  @IsOptional()
-  direction?: BenchmarkModalityDirection;
 }
 
 export class CreateSubDatasetDto {
@@ -113,9 +90,10 @@ export class CreateSubDatasetDto {
   @IsOptional()
   description?: string;
 
-  @IsEnum(BenchmarkTaskType)
+  @ApiPropertyOptional({ format: 'uuid', description: 'DictTaskType id' })
+  @IsUUID()
   @IsOptional()
-  taskType?: BenchmarkTaskType;
+  taskTypeId?: string;
 
   @IsInt()
   @Min(0)
@@ -141,15 +119,25 @@ export class CreateSubDatasetDto {
   @IsOptional()
   split?: string;
 
+  @ApiPropertyOptional({
+    type: [String],
+    format: 'uuid',
+    description: 'DictDomain ids',
+  })
   @IsArray()
-  @IsString({ each: true })
+  @IsUUID('all', { each: true })
   @IsOptional()
-  domains?: string[];
+  domainIds?: string[];
 
+  @ApiPropertyOptional({
+    type: [String],
+    format: 'uuid',
+    description: 'DictSubdomain ids; each subdomain.domainId must be in domainIds',
+  })
   @IsArray()
-  @IsString({ each: true })
+  @IsUUID('all', { each: true })
   @IsOptional()
-  subdomains?: string[];
+  subdomainIds?: string[];
 
   @IsArray()
   @ValidateNested({ each: true })
@@ -206,25 +194,25 @@ export class CreateBenchmarkTestDto {
   @IsOptional()
   codebase?: BenchmarkCodebaseDto;
 
-  @IsString()
+  @ApiPropertyOptional({ format: 'uuid', description: 'DictMacroGroup id' })
+  @IsUUID()
   @IsOptional()
-  macroGroup?: string;
+  macroGroupId?: string;
 
-  @IsEnum(BenchmarkTaskType)
+  @ApiPropertyOptional({ format: 'uuid', description: 'DictTaskType id' })
+  @IsUUID()
   @IsOptional()
-  taskType?: BenchmarkTaskType;
+  taskTypeId?: string;
 
-  @IsEnum(BenchmarkModality)
+  @ApiPropertyOptional({ format: 'uuid', description: 'DictLanguage id' })
+  @IsUUID()
   @IsOptional()
-  modality?: BenchmarkModality;
+  languageId?: string;
 
-  @IsEnum(BenchmarkLanguage)
+  @ApiPropertyOptional({ format: 'uuid', description: 'DictDifficulty id' })
+  @IsUUID()
   @IsOptional()
-  language?: BenchmarkLanguage;
-
-  @IsEnum(BenchmarkDifficulty)
-  @IsOptional()
-  difficulty?: BenchmarkDifficulty;
+  difficultyId?: string;
 
   @IsNumber()
   @IsOptional()
@@ -296,26 +284,6 @@ export class CreateBenchmarkTestDto {
 
   @IsBoolean()
   @IsOptional()
-  fewShot?: boolean;
-
-  @IsBoolean()
-  @IsOptional()
-  rag?: boolean;
-
-  @IsBoolean()
-  @IsOptional()
-  tools?: boolean;
-
-  @IsBoolean()
-  @IsOptional()
-  reasoning?: boolean;
-
-  @IsBoolean()
-  @IsOptional()
-  longContext?: boolean;
-
-  @IsBoolean()
-  @IsOptional()
   isDifficultyAutoCalculated?: boolean;
 
   @IsString()
@@ -330,33 +298,61 @@ export class CreateBenchmarkTestDto {
   @IsArray()
   @IsString({ each: true })
   @IsOptional()
-  subGroups?: string[];
-
-  @IsArray()
-  @IsString({ each: true })
-  @IsOptional()
-  abilityTaxons?: string[];
-
-  @IsArray()
-  @IsString({ each: true })
-  @IsOptional()
   abilityTags?: string[];
 
+  @ApiPropertyOptional({
+    type: [String],
+    format: 'uuid',
+    description: 'DictSubGroup ids; each subGroup.macroGroupId must equal macroGroupId',
+  })
   @IsArray()
-  @IsString({ each: true })
+  @IsUUID('all', { each: true })
   @IsOptional()
-  domains?: string[];
+  subGroupIds?: string[];
 
+  @ApiPropertyOptional({ type: [String], format: 'uuid', description: 'DictAbilityTaxon ids' })
   @IsArray()
-  @IsString({ each: true })
+  @IsUUID('all', { each: true })
   @IsOptional()
-  subdomains?: string[];
+  abilityTaxonIds?: string[];
 
+  @ApiPropertyOptional({ type: [String], format: 'uuid', description: 'DictDomain ids' })
   @IsArray()
-  @ValidateNested({ each: true })
-  @Type(() => BenchmarkModalityDto)
+  @IsUUID('all', { each: true })
   @IsOptional()
-  modalities?: BenchmarkModalityDto[];
+  domainIds?: string[];
+
+  @ApiPropertyOptional({
+    type: [String],
+    format: 'uuid',
+    description: 'DictSubdomain ids; each subdomain.domainId must be in domainIds',
+  })
+  @IsArray()
+  @IsUUID('all', { each: true })
+  @IsOptional()
+  subdomainIds?: string[];
+
+  @ApiPropertyOptional({
+    type: [String],
+    format: 'uuid',
+    description: 'DictModality ids (no direction — input/output split removed)',
+  })
+  @IsArray()
+  @IsUUID('all', { each: true })
+  @IsOptional()
+  modalityIds?: string[];
+
+  @ApiPropertyOptional({
+    type: [String],
+    format: 'uuid',
+    description: 'DictCapability ids (replace removed fewShot/rag/tools/reasoning/longContext booleans)',
+  })
+  @IsArray()
+  @IsUUID('all', { each: true })
+  @IsOptional()
+  capabilityIds?: string[];
+
+  // ── Untouched repeated fields ──
 
   @IsArray()
   @IsString({ each: true })

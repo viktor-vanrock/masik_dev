@@ -25,6 +25,7 @@ import {
   ApiTags,
   ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
+import { Public } from '@/common/decorators/public.decorator';
 import { Roles } from '@/common/decorators/role.decorator';
 import { Role } from '@/common/enums/role.enum';
 import { BenchmarkService } from './benchmark.service';
@@ -49,11 +50,12 @@ import { UpdateBenchmarkDto } from './dto/updateBenchmark.dto';
 export class BenchmarkController {
   constructor(private readonly benchmarkService: BenchmarkService) {}
 
+  @Public()
   @Get()
   @ApiOperation({
     summary: 'Get benchmark suites',
     description:
-      'Returns paginated benchmark suites with number of active BenchmarkTest items. Supports search by name/nameEn (case-insensitive).',
+      'Returns paginated benchmark suites with number of active BenchmarkTest items. Supports search by name/nameEn (case-insensitive). Public — no JWT required.',
   })
   @ApiOkResponse({
     description: 'Paginated benchmark suites',
@@ -63,11 +65,12 @@ export class BenchmarkController {
     return await this.benchmarkService.findAll(query);
   }
 
+  @Public()
   @Get('options')
   @ApiOperation({
     summary: 'Get benchmark suite options',
     description:
-      'Returns lightweight list { id, name, nameEn } for selects on BenchmarkTest create/edit form. Sorted by name asc.',
+      'Returns lightweight list { id, name, nameEn } for selects on BenchmarkTest create/edit form. Sorted by name asc. Public — no JWT required.',
   })
   @ApiOkResponse({
     description: 'Benchmark suite options',
@@ -77,11 +80,12 @@ export class BenchmarkController {
     return await this.benchmarkService.findOptions();
   }
 
+  @Public()
   @Get(':id')
   @ApiOperation({
     summary: 'Get benchmark suite by id',
     description:
-      'Returns one benchmark suite with number of active BenchmarkTest items.',
+      'Returns one benchmark suite with number of active BenchmarkTest items. Public — no JWT required.',
   })
   @ApiOkResponse({ description: 'Benchmark suite', type: BenchmarkResponseDto })
   @ApiBadRequestResponse({ description: 'Invalid UUID' })

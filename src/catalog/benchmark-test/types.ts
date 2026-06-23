@@ -1,17 +1,5 @@
-import {
-  BenchmarkDifficulty,
-  BenchmarkLanguage,
-  BenchmarkModality,
-  BenchmarkTaskType,
-  Prisma,
-} from '@/generated/prisma/client';
-
-export enum BenchTestField {
-  Modality = 'modality',
-  TaskType = 'taskType',
-  Language = 'language',
-  Difficulty = 'difficulty'
-}
+import { Prisma } from '@/generated/prisma/client';
+import { DictionaryRefType } from '../settings/dictionary.types';
 
 export type ModelScoreType = {
   modelId: string;
@@ -52,10 +40,10 @@ export type SubDatasetType = {
   name: string;
   nameEn: string;
   description?: string;
-  domains?: string[];
-  subdomains?: string[];
+  domains: DictionaryRefType[];
+  subdomains: DictionaryRefType[];
   sizeInSamples: number;
-  taskType?: string;
+  taskType: DictionaryRefType | null;
   examples?: BenchmarkExampleType[];
   scores?: ModelScoreType[];
 };
@@ -89,27 +77,27 @@ export type BenchmarkType = {
   references: BenchmarkReferenceType[];
   links: BenchmarkLinkType[];
 
-  macroGroup: string;
-  subGroups: string[];
-  abilityTaxons: string[];
+  macroGroup: DictionaryRefType | null;
+  subGroups: DictionaryRefType[];
+  abilityTaxons: DictionaryRefType[];
+
+  taskType: DictionaryRefType | null;
+  modalities: DictionaryRefType[];
+  language: DictionaryRefType | null;
+  difficulty: DictionaryRefType | null;
+  capabilities: DictionaryRefType[];
+
+  domains: DictionaryRefType[];
+  subdomains: DictionaryRefType[];
+
   abilityTags: string[];
   skills: string[];
-
-  modality: BenchmarkModality;
-  modalities: BenchmarkModality[];
-  taskType: BenchmarkTaskType;
-
-  domains: string[];
-  subdomains: string[];
 
   sizeInSamples: number;
   medianSampleSizeWords: number;
 
   requestLengthDist: BenchmarkLengthDistributionType;
   responseLengthDist: BenchmarkLengthDistributionType;
-
-  language: BenchmarkLanguage;
-  difficulty: BenchmarkDifficulty;
 
   confidenceScore?: number;
   confidentialityLevel?: string;
@@ -127,12 +115,6 @@ export type BenchmarkType = {
   recommendedMetricsDescription?: string;
   requiredGigaChatQualityLevel?: string;
 
-  fewShot: boolean;
-  rag: boolean;
-  tools: boolean;
-  reasoning: boolean;
-  longContext: boolean;
-
   scores: ModelScoreType[];
   subDatasets: SubDatasetType[];
 
@@ -148,78 +130,80 @@ export type BenchmarkType = {
 };
 
 export type BenchmarkTestFilterOptionsType = {
-  macroGroups: string[];
-  subGroups: string[];
-  abilityTaxons: string[];
-  abilityTags: string[];
+  macroGroups: DictionaryRefType[];
+  subGroups: Array<DictionaryRefType & { macroGroupId: string }>;
+  abilityTaxons: DictionaryRefType[];
+  taskTypes: DictionaryRefType[];
+  modalities: DictionaryRefType[];
+  languages: DictionaryRefType[];
+  difficulties: DictionaryRefType[];
+  capabilities: DictionaryRefType[];
+  domains: DictionaryRefType[];
+  subdomains: Array<DictionaryRefType & { domainId: string }>;
   skills: string[];
-  domains: string[];
-  subdomains: string[];
-  languages: string[];
-  difficulties: string[];
-  taskTypes: string[];
-  modalities: string[];
+  abilityTags: string[];
 };
+
+const dictRefSelect = {
+  id: true,
+  name: true,
+  nameEn: true,
+} as const;
 
 export const benchmarkTestFullInclude = {
   benchmark: true,
+
+  macroGroup: { select: dictRefSelect },
+  taskType: { select: dictRefSelect },
+  language: { select: dictRefSelect },
+  difficulty: { select: dictRefSelect },
+
   skills: {
-    orderBy: {
-      sortOrder: 'asc',
-    },
-  },
-  abilityTaxons: {
-    orderBy: {
-      sortOrder: 'asc',
-    },
+    orderBy: { sortOrder: 'asc' },
   },
   abilityTags: {
-    orderBy: {
-      sortOrder: 'asc',
-    },
+    orderBy: { sortOrder: 'asc' },
   },
+
   subGroups: {
-    orderBy: {
-      sortOrder: 'asc',
-    },
+    orderBy: { sortOrder: 'asc' },
+    include: { subGroup: { select: dictRefSelect } },
+  },
+  abilityTaxons: {
+    orderBy: { sortOrder: 'asc' },
+    include: { abilityTaxon: { select: dictRefSelect } },
   },
   domains: {
-    orderBy: {
-      sortOrder: 'asc',
-    },
+    orderBy: { sortOrder: 'asc' },
+    include: { domain: { select: dictRefSelect } },
   },
   subdomains: {
-    orderBy: {
-      sortOrder: 'asc',
-    },
+    orderBy: { sortOrder: 'asc' },
+    include: { subdomain: { select: dictRefSelect } },
   },
   modalities: {
-    orderBy: {
-      sortOrder: 'asc',
-    },
+    orderBy: { sortOrder: 'asc' },
+    include: { modality: { select: dictRefSelect } },
   },
+  capabilities: {
+    orderBy: { sortOrder: 'asc' },
+    include: { capability: { select: dictRefSelect } },
+  },
+
   projectGroups: {
-    orderBy: {
-      sortOrder: 'asc',
-    },
+    orderBy: { sortOrder: 'asc' },
   },
   featureLabels: {
-    orderBy: {
-      sortOrder: 'asc',
-    },
+    orderBy: { sortOrder: 'asc' },
   },
   metrics: {
-    orderBy: {
-      sortOrder: 'asc',
-    },
+    orderBy: { sortOrder: 'asc' },
     include: {
       metric: true,
     },
   },
   metricResults: {
-    orderBy: {
-      obtainedAt: 'desc',
-    },
+    orderBy: { obtainedAt: 'desc' },
     include: {
       metric: {
         include: {
@@ -231,42 +215,29 @@ export const benchmarkTestFullInclude = {
     },
   },
   examples: {
-    where: {
-      subsetId: null,
-    },
-    orderBy: {
-      sortOrder: 'asc',
-    },
+    where: { subsetId: null },
+    orderBy: { sortOrder: 'asc' },
   },
   references: {
-    orderBy: {
-      sortOrder: 'asc',
-    },
+    orderBy: { sortOrder: 'asc' },
   },
   links: {
-    orderBy: {
-      sortOrder: 'asc',
-    },
+    orderBy: { sortOrder: 'asc' },
   },
   subDatasets: {
-    orderBy: {
-      sortOrder: 'asc',
-    },
+    orderBy: { sortOrder: 'asc' },
     include: {
+      taskType: { select: dictRefSelect },
       domains: {
-        orderBy: {
-          sortOrder: 'asc',
-        },
+        orderBy: { sortOrder: 'asc' },
+        include: { domain: { select: dictRefSelect } },
       },
       subdomains: {
-        orderBy: {
-          sortOrder: 'asc',
-        },
+        orderBy: { sortOrder: 'asc' },
+        include: { subdomain: { select: dictRefSelect } },
       },
       examples: {
-        orderBy: {
-          sortOrder: 'asc',
-        },
+        orderBy: { sortOrder: 'asc' },
       },
     },
   },
