@@ -43,6 +43,13 @@ export class RecommendationsService {
     return this.repository.findByConversationId(conversationId);
   }
 
+  async findByConversationAndBenchmark(
+    conversationId: string,
+    benchmarkId: string,
+  ): Promise<Recommendation | null> {
+    return this.repository.findByConversationAndBenchmark(conversationId, benchmarkId);
+  }
+
   async findById(id: string): Promise<Recommendation> {
     const recommendation = await this.repository.findById(id);
     if (!recommendation) {

@@ -21,32 +21,20 @@ export class RecommendationsRepository implements IRecommendationsRepository {
     const { conversationId, benchmarkIds } = data;
 
     this.logger.debug(
-      `Upserting recommendations: conversationId="${conversationId}", count=${benchmarkIds.length}`
+      `Creating recommendations: conversationId="${conversationId}", count=${benchmarkIds.length}`
     );
 
-    // upsert по @@unique([conversationId, benchmarkId]) —
-    // если пара уже есть, оставляем существующую запись (update no-op),
-    // если нет — создаём.
-    const recommendations = await this.prisma.$transaction(
-      benchmarkIds.map((benchmarkId) =>
-        this.prisma.recommendation.upsert({
-          where: {
-            conversationId_benchmarkId: {
-              conversationId,
-              benchmarkId,
-            },
-          },
-          create: {
-            conversationId,
-            benchmarkId,
-          },
-          update: {},
-        })
-      )
-    );
+    await this.prisma.recommendation.createMany({
+      data: benchmarkIds.map((benchmarkId) => ({ conversationId, benchmarkId })),
+      skipDuplicates: true,
+    });
+
+    const recommendations = await this.prisma.recommendation.findMany({
+      where: { conversationId, benchmarkId: { in: benchmarkIds } },
+    });
 
     this.logger.log(
-      `Recommendations upserted: conversationId="${conversationId}", count=${recommendations.length}`
+      `Recommendations created: conversationId="${conversationId}", count=${recommendations.length}`
     );
 
     return recommendations;
@@ -68,6 +56,15 @@ export class RecommendationsRepository implements IRecommendationsRepository {
   async findById(id: string): Promise<Nullable<Recommendation>> {
     return this.prisma.recommendation.findUnique({
       where: { id },
+    });
+  }
+
+  async findByConversationAndBenchmark(
+    conversationId: string,
+    benchmarkId: string,
+  ): Promise<Nullable<Recommendation>> {
+    return this.prisma.recommendation.findUnique({
+      where: { conversationId_benchmarkId: { conversationId, benchmarkId } },
     });
   }
 

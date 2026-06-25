@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Inject,
   Injectable,
   Logger,
@@ -14,6 +15,7 @@ import {
   Message,
   MessageKind,
   MessageRole,
+  RecommendationStatus,
 } from '@/generated/prisma/client';
 import { HypothesesService } from '@/hypotheses/hypotheses.service';
 import { RecommendationsService } from '@/recommendations/recommendations.service';
@@ -103,10 +105,39 @@ export class ConversationsService implements OnModuleDestroy {
 
     const conversationId = conversation.id;
 
+    // Для завершённых чатов и чатов в ожидании выбора не переигрываем историю агенту —
+    // это приводит к дублированию result-сообщений в БД при повторном start_chat.
+    // Фронт гидрирует состояние через GET /conversations/:id.
+    if (
+      conversation.status === ConversationStatus.awaiting_choice ||
+      conversation.status === ConversationStatus.completed
+    ) {
+      return conversationId;
+    }
+
+    // Для resume существующего чата загружаем сообщения один раз:
+    // если последнее сообщение от агента — агент уже ответил, ждёт юзера.
+    // Пересылать init не нужно: агент просто продублирует вопрос в БД.
+    if (params.conversationId) {
+      const existing = await this.repository.findByIdWithMessages(conversationId);
+      const messages = existing?.messages ?? [];
+      const lastMessage = messages.at(-1);
+
+      this.openSession(conversationId, params.onAgent, params.onHypotheses);
+
+      if (lastMessage?.role === MessageRole.agent) {
+        return conversationId;
+      }
+
+      const history = await this.buildHistory(conversationId, messages);
+      this.agent.send(conversationId, { type: 'init', intent: conversation.intent, history });
+      return conversationId;
+    }
+
+    // Новый чат — история пустая, просто открываем сессию и шлём init.
     this.openSession(conversationId, params.onAgent, params.onHypotheses);
 
     const history = await this.buildHistory(conversationId);
-
     const initPayload: AgentInitPayload = {
       type: 'init',
       intent: conversation.intent,
@@ -135,22 +166,28 @@ export class ConversationsService implements OnModuleDestroy {
       conversation.status !== ConversationStatus.active &&
       conversation.status !== ConversationStatus.awaiting_choice
     ) {
-      throw new NotFoundException(
-        `Conversation "${params.conversationId}" is not active`
+      throw new BadRequestException(
+        `Conversation "${params.conversationId}" cannot accept messages in "${conversation.status}" status`
       );
     }
 
-    // Если по какой-то причине нет открытой сессии (рестарт сервера) —
-    // поднимаем её и проигрываем init по истории прежде чем слать сообщение.
     if (!this.activeSessions.has(params.conversationId)) {
       this.openSession(params.conversationId, params.onAgent, params.onHypotheses);
 
-      const history = await this.buildHistory(params.conversationId);
-      this.agent.send(params.conversationId, {
-        type: 'init',
-        intent: conversation.intent,
-        history,
-      });
+      // Для recommendation_selected/rejected не пересылаем историю агенту:
+      // он их игнорирует, но init спровоцирует повторный result → дубль на фронте.
+      const shouldReplayHistory =
+        params.kind !== MessageKind.recommendation_selected &&
+        params.kind !== MessageKind.recommendation_rejected;
+
+      if (shouldReplayHistory) {
+        const history = await this.buildHistory(params.conversationId);
+        this.agent.send(params.conversationId, {
+          type: 'init',
+          intent: conversation.intent,
+          history,
+        });
+      }
     }
 
     let content: UserMessageContent;
@@ -248,6 +285,12 @@ export class ConversationsService implements OnModuleDestroy {
     this.agent.send(params.conversationId, initPayload);
   }
 
+  /** Завершает чат после того как юзер выбрал или отклонил рекомендацию. */
+  async completeConversation(conversationId: string): Promise<void> {
+    await this.repository.updateStatus(conversationId, ConversationStatus.completed);
+    this.closeSession(conversationId);
+  }
+
   /** Корректно закрыть сессию (по disconnect или isFinal). */
   closeSession(conversationId: string): void {
     if (!this.activeSessions.has(conversationId)) return;
@@ -295,21 +338,45 @@ export class ConversationsService implements OnModuleDestroy {
     try {
       this.assertAgentPayload(payload);
 
-      // persist сообщение агента
       if (AgentMessageType.Question === payload.type) {
-        await this.repository.createMessage({
+        const saved = await this.repository.createMessage({
           conversationId,
           role: MessageRole.agent,
           kind: MessageKind.question,
           content: payload.content.label,
           optionId: null,
-          options: payload.content.options
-            ? (payload.content.options)
-            : null,
+          options: payload.content.options ?? null,
         });
+
+        onAgent({ ...payload, id: saved.id });
+
+        if (payload.isFinal) {
+          await this.repository.updateStatus(conversationId, ConversationStatus.completed);
+          this.closeSession(conversationId);
+        }
       } else if (AgentMessageType.Result === payload.type) {
-        // result — рекомендация от агента
-        await this.repository.createMessage({
+        const existing = await this.recommendationsService.findByConversationAndBenchmark(
+          conversationId,
+          payload.content.benchmarkId
+        );
+
+        if (existing) {
+          if (existing.status === RecommendationStatus.pending) {
+            // Повторный init при reconnect — рекомендация уже в БД и уже показана.
+            // Фронт гидрируется через GET /conversations/:id, дубль не нужен.
+            this.logger.debug(
+              `Skipping duplicate result (pending): conversationId="${conversationId}", benchmarkId="${payload.content.benchmarkId}"`
+            );
+          } else {
+            // selected или rejected — чат уже завершён, агент не должен был это слать.
+            this.logger.warn(
+              `Agent sent result for already-${existing.status} recommendation: conversationId="${conversationId}", benchmarkId="${payload.content.benchmarkId}"`
+            );
+          }
+          return;
+        }
+
+        const saved = await this.repository.createMessage({
           conversationId,
           role: MessageRole.agent,
           kind: MessageKind.result,
@@ -328,13 +395,11 @@ export class ConversationsService implements OnModuleDestroy {
 
         // переводим чат в ожидание выбора пользователя.
         // сессию НЕ закрываем — юзер ещё должен выбрать/отклонить.
-        await this.repository.updateStatus(
-          conversationId,
-          ConversationStatus.awaiting_choice
-        );
+        await this.repository.updateStatus(conversationId, ConversationStatus.awaiting_choice);
+
+        onAgent({ ...payload, id: saved.id });
       } else if (AgentMessageType.Hypotheses === payload.type) {
-        // hypotheses — пачка гипотез от агента
-        await this.repository.createMessage({
+        const saved = await this.repository.createMessage({
           conversationId,
           role: MessageRole.agent,
           kind: MessageKind.text,
@@ -349,19 +414,8 @@ export class ConversationsService implements OnModuleDestroy {
           hypotheses: payload.content.hypotheses,
         });
 
-        // отдать структурированную генерацию на фронт отдельным событием
         onHypotheses?.(generation);
-      }
-
-      // отдать на фронт
-      onAgent(payload);
-
-      if (payload.isFinal && AgentMessageType.Question === payload.type) {
-        await this.repository.updateStatus(
-          conversationId,
-          ConversationStatus.completed
-        );
-        this.closeSession(conversationId);
+        onAgent({ ...payload, id: saved.id });
       }
     } catch (error) {
       const message = (error as Error).message ?? 'Internal error';
@@ -399,10 +453,11 @@ export class ConversationsService implements OnModuleDestroy {
   }
 
   /** Сборка истории для init на основе сохранённых сообщений. */
-  private async buildHistory(conversationId: string): Promise<HistoryEntry[]> {
-    const conversation = await this.repository.findByIdWithMessages(
-      conversationId
-    );
+  private async buildHistory(conversationId: string, preloaded?: Message[]): Promise<HistoryEntry[]> {
+    if (preloaded) {
+      return preloaded.map((m) => this.toHistoryEntry(m));
+    }
+    const conversation = await this.repository.findByIdWithMessages(conversationId);
     if (!conversation) return [];
 
     return conversation.messages.map((m: Message) => this.toHistoryEntry(m));
