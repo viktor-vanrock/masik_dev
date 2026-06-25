@@ -74,7 +74,19 @@ export type AgentOutgoingPayload =
   | AgentInitPayload
   | AgentClientMessagePayload;
 
-export type AgentMessageHandler = (payload: AgentMessagePayload) => void;
+/** Сообщения агента, сохранённые в БД — id гарантирован. */
+export type AgentSavedMessage =
+  | { type: AgentMessageType.Question; isFinal: boolean; content: AgentQuestionContent; id: string }
+  | { type: AgentMessageType.Result; isFinal: boolean; content: AgentResultContent; id: string }
+  | { type: AgentMessageType.Hypotheses; isFinal: boolean; content: AgentHypothesesContent; id: string };
+
+/** Ошибка обработки — не сохраняется в БД, id отсутствует. */
+export type AgentErrorMessage = { type: AgentMessageType.Error; isFinal: true; content: { message: string } };
+
+/** Всё что приходит на фронт через agent_message событие. */
+export type AgentMessageWithId = AgentSavedMessage | AgentErrorMessage;
+
+export type AgentMessageHandler = (payload: AgentMessageWithId) => void;
 
 export type HypothesesGeneratedHandler = (
   generation: HypothesisGenerationWithHypotheses

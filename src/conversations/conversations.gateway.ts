@@ -12,7 +12,7 @@ import { Server, Socket } from 'socket.io';
 import { WsJwtAuthGuard } from '@/auth/jwt/ws-jwt-auth.guard';
 import { WsCurrentUser } from '@/common/decorators/wsCurrentUser.decorator';
 import { WsEvent } from '@/common/enums/wsEvents.enum';
-import { ConversationStatus, RecommendationStatus } from '@/generated/prisma/enums';
+import { RecommendationStatus } from '@/generated/prisma/enums';
 import { HypothesisGenerationWithHypotheses } from '@/hypotheses/types';
 import { RecommendationActionDto } from '@/recommendations/dto/recommendationAction.dto';
 import { RecommendationsService } from '@/recommendations/recommendations.service';
@@ -20,7 +20,7 @@ import { ConversationsService } from './conversations.service';
 import { RegenerateHypothesesDto } from './dto/regenerateHypotheses.dto';
 import { SendMessageDto } from './dto/sendMessage.dto';
 import { StartChatDto } from './dto/startChat.dto';
-import { AgentMessagePayload } from './types';
+import { AgentMessageWithId } from './types';
 import type { RequestUser } from '@/common/types/request.type';
 
 @UseGuards(WsJwtAuthGuard)
@@ -134,22 +134,17 @@ implements OnGatewayConnection, OnGatewayDisconnect
       // 3) агент принял — только теперь безопасно перепривязать сокет
       this.bindSocket(client, recommendation.conversationId);
 
-      // 4) сохраняем статус
+      // 4) сохраняем статус рекомендации и завершаем чат
       const updated = await this.recommendationsService.updateStatus({
         id: body.recommendationId,
         status: RecommendationStatus.selected,
       });
 
+      await this.service.completeConversation(recommendation.conversationId);
+
       // 5) уведомляем фронт
       client.emit(WsEvent.RecommendationUpdated, updated);
-
-      // 6) если агент уже закрыл чат (isFinal на ack) — чистим карты сокетов
-      const conversation = await this.service.findById(
-        recommendation.conversationId
-      );
-      if (conversation.status === ConversationStatus.completed) {
-        this.cleanupSocket(recommendation.conversationId);
-      }
+      this.cleanupSocket(recommendation.conversationId);
     } catch (error) {
       this.handleError(client, error, 'Failed to select recommendation');
     }
@@ -184,22 +179,17 @@ implements OnGatewayConnection, OnGatewayDisconnect
       // 3) агент принял — только теперь безопасно перепривязать сокет
       this.bindSocket(client, recommendation.conversationId);
 
-      // 4) сохраняем статус
+      // 4) сохраняем статус рекомендации и завершаем чат
       const updated = await this.recommendationsService.updateStatus({
         id: body.recommendationId,
         status: RecommendationStatus.rejected,
       });
 
+      await this.service.completeConversation(recommendation.conversationId);
+
       // 5) уведомляем фронт
       client.emit(WsEvent.RecommendationUpdated, updated);
-
-      // 6) если агент уже закрыл чат (isFinal на ack) — чистим карты сокетов
-      const conversation = await this.service.findById(
-        recommendation.conversationId
-      );
-      if (conversation.status === ConversationStatus.completed) {
-        this.cleanupSocket(recommendation.conversationId);
-      }
+      this.cleanupSocket(recommendation.conversationId);
     } catch (error) {
       this.handleError(client, error, 'Failed to reject recommendation');
     }
@@ -245,7 +235,7 @@ implements OnGatewayConnection, OnGatewayDisconnect
 
   private pushAgentMessage(
     client: Socket,
-    payload: AgentMessagePayload
+    payload: AgentMessageWithId
   ): void {
     client.emit(WsEvent.AgentMessage, payload);
   }
