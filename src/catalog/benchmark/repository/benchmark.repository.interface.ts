@@ -26,4 +26,13 @@ export abstract class IBenchmarkRepository {
   abstract countActiveTests(id: string): Promise<number>;
 
   abstract findRawById(id: string): Promise<Nullable<Benchmark>>;
+
+  abstract findDeletedByIdentity(
+    name: string,
+    nameEn: string,
+  ): Promise<Nullable<{ id: string; name: string; nameEn: string }>>;
+
+  abstract findByIdIncludingDeleted(id: string): Promise<Nullable<BenchmarkWithCount>>;
+
+  abstract restoreById(id: string): Promise<BenchmarkWithCount>;
 }

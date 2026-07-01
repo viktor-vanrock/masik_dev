@@ -132,6 +132,22 @@ export class BenchmarkController {
     return await this.benchmarkService.updateById(id, body);
   }
 
+  @Roles(Role.Admin, Role.SuperUser)
+  @Post(':id/restore')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Restore soft-deleted benchmark suite',
+    description:
+      'Restores a soft-deleted benchmark suite by clearing deletedAt. Requires Admin or SuperUser role. Idempotent: if the entity is already active, returns 200 with the current DTO.',
+  })
+  @ApiOkResponse({ description: 'Benchmark suite restored', type: BenchmarkResponseDto })
+  @ApiBadRequestResponse({ description: 'Invalid UUID' })
+  @ApiForbiddenResponse({ description: 'Insufficient role' })
+  @ApiNotFoundResponse({ description: 'Benchmark suite not found' })
+  async restoreById(@Param('id', new ParseUUIDPipe()) id: string) {
+    return await this.benchmarkService.restoreById(id);
+  }
+
   @Roles(Role.SuperUser)
   @Delete(':id')
   @HttpCode(HttpStatus.NO_CONTENT)

@@ -1,16 +1,9 @@
-import {
-  Inject,
-  Injectable,
-  Logger,
-  NotFoundException,
-} from '@nestjs/common';
+import { ConflictException, Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InfiniteDataResponseType } from '@/common/types/infiniteDataResponse.type';
+import { Prisma } from '@/generated/prisma/client';
 import { BenchmarkTestMapper } from './benchmark-test.mapper';
 import { BenchmarkTestQueryDto } from './dto/benchmarkTestQuery.dto';
-import {
-  CreateBenchmarkTestDto,
-  CreateSubDatasetDto,
-} from './dto/createBenchmarkTest.dto';
+import { CreateBenchmarkTestDto, CreateSubDatasetDto } from './dto/createBenchmarkTest.dto';
 import { UpdateBenchmarkTestDto } from './dto/updateBenchmarkTest.dto';
 import { IBenchmarkTestRepository } from './repository/benchmark-test.repository.interface';
 import { BenchmarkTestFilterOptionsType, BenchmarkType } from './types';
@@ -54,44 +47,86 @@ export class BenchmarkTestService {
   async createBenchmark(dto: CreateBenchmarkTestDto): Promise<BenchmarkType> {
     this.logger.debug('Creating benchmark');
 
-    const normalized = this.normalizeCreate(dto);
-    const benchmark = await this.benchmarkTestRepository.createBenchmark(normalized);
+    const deleted = await this.benchmarkTestRepository.findDeletedByIdentity(
+      dto.suiteId,
+      dto.name,
+      dto.nameEn
+    );
+    if (deleted) {
+      this.logger.warn(`Soft-deleted benchmark test found on create: id="${deleted.id}"`);
+      throw new ConflictException({
+        statusCode: 409,
+        error: 'Conflict',
+        code: 'SOFT_DELETED_ENTITY_EXISTS',
+        message: 'BenchmarkTest with this name was previously deleted and can be restored',
+        deletedId: deleted.id,
+      });
+    }
 
-    this.logger.log(`Benchmark created successfully: id="${benchmark.id}"`);
-
-    return this.benchmarkTestMapper.toDto(benchmark);
+    try {
+      const normalized = this.normalizeCreate(dto);
+      const benchmark = await this.benchmarkTestRepository.createBenchmark(normalized);
+      this.logger.log(`Benchmark created successfully: id="${benchmark.id}"`);
+      return this.benchmarkTestMapper.toDto(benchmark);
+    } catch (err) {
+      if (err instanceof Prisma.PrismaClientKnownRequestError && 'P2002' === err.code) {
+        throw new ConflictException(
+          'BenchmarkTest with this name or nameEn already exists in this benchmark suite'
+        );
+      }
+      throw err;
+    }
   }
 
-  async updateBenchmarkById(
-    id: string,
-    dto: UpdateBenchmarkTestDto
-  ): Promise<BenchmarkType> {
+  async updateBenchmarkById(id: string, dto: UpdateBenchmarkTestDto): Promise<BenchmarkType> {
     this.logger.debug(`Updating benchmark id="${id}"`);
 
-    const existingBenchmark =
-      await this.benchmarkTestRepository.findBenchmarkById(id);
+    const existingBenchmark = await this.benchmarkTestRepository.findBenchmarkById(id);
 
     if (!existingBenchmark) {
       this.logger.warn(`Benchmark with id="${id}" was not found`);
       throw new NotFoundException(`Benchmark with id "${id}" was not found`);
     }
 
-    const normalized = this.normalizeUpdate(dto);
-    const benchmark = await this.benchmarkTestRepository.updateBenchmarkById(
-      id,
-      normalized
-    );
+    try {
+      const normalized = this.normalizeUpdate(dto);
+      const benchmark = await this.benchmarkTestRepository.updateBenchmarkById(id, normalized);
+      this.logger.log(`Benchmark updated successfully: id="${benchmark.id}"`);
+      return this.benchmarkTestMapper.toDto(benchmark);
+    } catch (err) {
+      if (err instanceof Prisma.PrismaClientKnownRequestError && 'P2002' === err.code) {
+        throw new ConflictException(
+          'BenchmarkTest with this name or nameEn already exists in this benchmark suite'
+        );
+      }
+      throw err;
+    }
+  }
 
-    this.logger.log(`Benchmark updated successfully: id="${benchmark.id}"`);
+  async restoreBenchmarkById(id: string): Promise<BenchmarkType> {
+    this.logger.debug(`Restoring benchmark test id="${id}"`);
 
-    return this.benchmarkTestMapper.toDto(benchmark);
+    const existing = await this.benchmarkTestRepository.findByIdIncludingDeleted(id);
+
+    if (!existing) {
+      this.logger.warn(`Benchmark test with id="${id}" was not found`);
+      throw new NotFoundException(`Benchmark with id "${id}" was not found`);
+    }
+
+    if (!existing.deletedAt) {
+      this.logger.debug(`Benchmark test id="${id}" is already active`);
+      return this.benchmarkTestMapper.toDto(existing);
+    }
+
+    const restored = await this.benchmarkTestRepository.restoreBenchmarkById(id);
+    this.logger.log(`Benchmark test restored successfully: id="${id}"`);
+    return this.benchmarkTestMapper.toDto(restored);
   }
 
   async softDeleteBenchmarkById(id: string): Promise<void> {
     this.logger.debug(`Deleting benchmark id="${id}"`);
 
-    const existingBenchmark =
-      await this.benchmarkTestRepository.findBenchmarkById(id);
+    const existingBenchmark = await this.benchmarkTestRepository.findBenchmarkById(id);
 
     if (!existingBenchmark) {
       this.logger.warn(`Benchmark with id="${id}" was not found`);
@@ -107,16 +142,6 @@ export class BenchmarkTestService {
     this.logger.debug('Getting catalog filter options');
     return this.benchmarkTestRepository.getFilterOptions();
   }
-
-  // ─────────────────────────────────────────────────────────────────────
-  // Normalization
-  //
-  // Deduplicate every m2m id array (and the nested subDataset arrays) so
-  // accidental client duplicates don't violate the composite PK on the
-  // join tables. Validator and repository both rely on already-unique
-  // arrays — keeping the dedup in a single service-level pass is the
-  // cleanest place per ticket §4.11.
-  // ─────────────────────────────────────────────────────────────────────
 
   private normalizeCreate(dto: CreateBenchmarkTestDto): CreateBenchmarkTestDto {
     return {

@@ -21,6 +21,7 @@
     "test:debug": "node --inspect-brk -r tsconfig-paths/register -r ts-node/register node_modules/.bin/jest --runInBand",
     "test:e2e": "jest --config ./test/jest-e2e.json",
     "prebuild": "prisma generate",
+    "catalog:import": "ts-node -r tsconfig-paths/register -r ./scripts/register.js scripts/catalog-import.ts",
     "db:up": "docker compose --env-file local/.env -f local/docker-compose.yml up -d",
     "db:down": "docker compose --env-file local/.env -f local/docker-compose.yml down",
     "db:logs": "docker compose --env-file local/.env -f local/docker-compose.yml logs -f db",

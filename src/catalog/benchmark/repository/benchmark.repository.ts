@@ -108,6 +108,36 @@ export class BenchmarkRepository implements IBenchmarkRepository {
     });
   }
 
+  async findDeletedByIdentity(
+    name: string,
+    nameEn: string
+  ): Promise<Nullable<{ id: string; name: string; nameEn: string }>> {
+    return this.prisma.benchmark.findFirst({
+      where: {
+        deletedAt: { not: null },
+        OR: [{ name }, { nameEn }],
+      },
+      select: { id: true, name: true, nameEn: true },
+    });
+  }
+
+  async findByIdIncludingDeleted(id: string): Promise<Nullable<BenchmarkWithCount>> {
+    return this.prisma.benchmark.findFirst({
+      where: { id },
+      include: benchmarkWithCountInclude,
+    });
+  }
+
+  async restoreById(id: string): Promise<BenchmarkWithCount> {
+    const restored = await this.prisma.benchmark.update({
+      where: { id },
+      data: { deletedAt: null },
+      include: benchmarkWithCountInclude,
+    });
+    this.logger.log(`Benchmark suite restored: id="${id}"`);
+    return restored;
+  }
+
   private buildWhere(
     query: BenchmarkQueryDto
   ): Prisma.BenchmarkWhereInput {

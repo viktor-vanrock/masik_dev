@@ -253,6 +253,8 @@ model Benchmark {
   metricResults    MetricResult[]
   metricUploadRows MetricUploadRow[]
 
+  @@unique([name])
+  @@unique([nameEn])
   @@index([deletedAt])
   @@map("benchmarks")
 }
@@ -359,6 +361,8 @@ model BenchmarkTest {
   links            BenchmarkLink[]
   subDatasets      DatasetSubset[]
 
+  @@unique([benchmarkId, name])
+  @@unique([benchmarkId, nameEn])
   @@index([benchmarkId])
   @@index([macroGroupId])
   @@index([taskTypeId])

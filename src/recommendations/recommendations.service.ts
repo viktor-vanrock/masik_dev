@@ -45,7 +45,7 @@ export class RecommendationsService {
 
   async findByConversationAndBenchmark(
     conversationId: string,
-    benchmarkId: string,
+    benchmarkId: string
   ): Promise<Recommendation | null> {
     return this.repository.findByConversationAndBenchmark(conversationId, benchmarkId);
   }
