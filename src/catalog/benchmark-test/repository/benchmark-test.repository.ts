@@ -142,6 +142,38 @@ export class BenchmarkTestRepository implements IBenchmarkTestRepository {
     this.logger.log(`Benchmark test soft deleted: id="${id}"`);
   }
 
+  async findDeletedByIdentity(
+    benchmarkId: string,
+    name: string,
+    nameEn: string
+  ): Promise<Nullable<{ id: string; name: string; nameEn: string }>> {
+    return this.prisma.benchmarkTest.findFirst({
+      where: {
+        benchmarkId,
+        deletedAt: { not: null },
+        OR: [{ name }, { nameEn }],
+      },
+      select: { id: true, name: true, nameEn: true },
+    });
+  }
+
+  async findByIdIncludingDeleted(id: string): Promise<Nullable<BenchmarkTestWithRelations>> {
+    return this.prisma.benchmarkTest.findFirst({
+      where: { id },
+      include: benchmarkTestFullInclude,
+    });
+  }
+
+  async restoreBenchmarkById(id: string): Promise<BenchmarkTestWithRelations> {
+    const restored = await this.prisma.benchmarkTest.update({
+      where: { id },
+      data: { deletedAt: null },
+      include: benchmarkTestFullInclude,
+    });
+    this.logger.log(`Benchmark test restored: id="${id}"`);
+    return restored;
+  }
+
   async getFilterOptions(): Promise<BenchmarkTestFilterOptionsType> {
     const dictRefSelect = { id: true, name: true, nameEn: true } as const;
     const subGroupSelect = { ...dictRefSelect, macroGroupId: true } as const;

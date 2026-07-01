@@ -28,4 +28,14 @@ export abstract class IBenchmarkTestRepository {
   abstract softDeleteBenchmarkById(id: string): Promise<void>;
 
   abstract getFilterOptions(): Promise<BenchmarkTestFilterOptionsType>;
+
+  abstract findDeletedByIdentity(
+    benchmarkId: string,
+    name: string,
+    nameEn: string,
+  ): Promise<Nullable<{ id: string; name: string; nameEn: string }>>;
+
+  abstract findByIdIncludingDeleted(id: string): Promise<Nullable<BenchmarkTestWithRelations>>;
+
+  abstract restoreBenchmarkById(id: string): Promise<BenchmarkTestWithRelations>;
 }

@@ -13,6 +13,7 @@ import {
 import {
   ApiBadRequestResponse,
   ApiBearerAuth,
+  ApiConflictResponse,
   ApiCreatedResponse,
   ApiForbiddenResponse,
   ApiNoContentResponse,
@@ -113,6 +114,22 @@ export class BenchmarkTestController {
     return await this.benchmarkTestService.updateBenchmarkById(id, body);
   }
 
+  @Roles(Role.Admin, Role.SuperUser)
+  @Post(':id/restore')
+  @HttpCode(200)
+  @ApiOperation({
+    summary: 'Restore soft-deleted benchmark test',
+    description:
+      'Restores a soft-deleted BenchmarkTest by clearing deletedAt. Requires Admin or SuperUser role. Idempotent: if the entity is already active, returns 200 with the current DTO.',
+  })
+  @ApiOkResponse({ description: 'BenchmarkTest restored' })
+  @ApiBadRequestResponse({ description: 'Invalid UUID' })
+  @ApiForbiddenResponse({ description: 'Insufficient role' })
+  @ApiNotFoundResponse({ description: 'BenchmarkTest not found' })
+  async restoreBenchmarkById(@Param('id', new ParseUUIDPipe()) id: string) {
+    return await this.benchmarkTestService.restoreBenchmarkById(id);
+  }
+
   @Roles(Role.SuperUser)
   @HttpCode(204)
   @ApiOperation({
@@ -123,6 +140,7 @@ export class BenchmarkTestController {
   @ApiBadRequestResponse({ description: 'Invalid UUID' })
   @ApiForbiddenResponse({ description: 'Insufficient role' })
   @ApiNotFoundResponse({ description: 'BenchmarkTest not found' })
+  @ApiConflictResponse({ description: 'Active duplicate exists with the same name' })
   @Delete(':id')
   async softDeleteBenchmarkById(@Param('id', new ParseUUIDPipe()) id: string) {
     return await this.benchmarkTestService.softDeleteBenchmarkById(id);

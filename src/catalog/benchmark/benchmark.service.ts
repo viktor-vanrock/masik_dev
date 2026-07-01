@@ -6,6 +6,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InfiniteDataResponseType } from '@/common/types/infiniteDataResponse.type';
+import { Prisma } from '@/generated/prisma/client';
 import { BenchmarkMapper } from './benchmark.mapper';
 import { BenchmarkQueryDto } from './dto/benchmarkQuery.dto';
 import { CreateBenchmarkDto } from './dto/createBenchmark.dto';
@@ -59,11 +60,28 @@ export class BenchmarkService {
   async create(dto: CreateBenchmarkDto): Promise<BenchmarkResponseType> {
     this.logger.debug('Creating benchmark suite');
 
-    const benchmark = await this.benchmarkRepository.create(dto);
+    const deleted = await this.benchmarkRepository.findDeletedByIdentity(dto.name, dto.nameEn);
+    if (deleted) {
+      this.logger.warn(`Soft-deleted benchmark found on create: id="${deleted.id}"`);
+      throw new ConflictException({
+        statusCode: 409,
+        error: 'Conflict',
+        code: 'SOFT_DELETED_ENTITY_EXISTS',
+        message: 'Benchmark with this name was previously deleted and can be restored',
+        deletedId: deleted.id,
+      });
+    }
 
-    this.logger.log(`Benchmark suite created successfully: id="${benchmark.id}"`);
-
-    return this.benchmarkMapper.toDto(benchmark);
+    try {
+      const benchmark = await this.benchmarkRepository.create(dto);
+      this.logger.log(`Benchmark suite created successfully: id="${benchmark.id}"`);
+      return this.benchmarkMapper.toDto(benchmark);
+    } catch (err) {
+      if (err instanceof Prisma.PrismaClientKnownRequestError && 'P2002' === err.code) {
+        throw new ConflictException('Benchmark with this name or nameEn already exists');
+      }
+      throw err;
+    }
   }
 
   async updateById(
@@ -81,11 +99,36 @@ export class BenchmarkService {
       );
     }
 
-    const benchmark = await this.benchmarkRepository.updateById(id, dto);
+    try {
+      const benchmark = await this.benchmarkRepository.updateById(id, dto);
+      this.logger.log(`Benchmark suite updated successfully: id="${benchmark.id}"`);
+      return this.benchmarkMapper.toDto(benchmark);
+    } catch (err) {
+      if (err instanceof Prisma.PrismaClientKnownRequestError && 'P2002' === err.code) {
+        throw new ConflictException('Benchmark with this name or nameEn already exists');
+      }
+      throw err;
+    }
+  }
 
-    this.logger.log(`Benchmark suite updated successfully: id="${benchmark.id}"`);
+  async restoreById(id: string): Promise<BenchmarkResponseType> {
+    this.logger.debug(`Restoring benchmark suite id="${id}"`);
 
-    return this.benchmarkMapper.toDto(benchmark);
+    const existing = await this.benchmarkRepository.findByIdIncludingDeleted(id);
+
+    if (!existing) {
+      this.logger.warn(`Benchmark suite with id="${id}" was not found`);
+      throw new NotFoundException(`Benchmark suite with id "${id}" was not found`);
+    }
+
+    if (!existing.deletedAt) {
+      this.logger.debug(`Benchmark suite id="${id}" is already active`);
+      return this.benchmarkMapper.toDto(existing);
+    }
+
+    const restored = await this.benchmarkRepository.restoreById(id);
+    this.logger.log(`Benchmark suite restored successfully: id="${id}"`);
+    return this.benchmarkMapper.toDto(restored);
   }
 
   async softDeleteById(id: string): Promise<void> {

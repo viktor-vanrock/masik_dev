@@ -61,7 +61,7 @@ export class RecommendationsRepository implements IRecommendationsRepository {
 
   async findByConversationAndBenchmark(
     conversationId: string,
-    benchmarkId: string,
+    benchmarkId: string
   ): Promise<Nullable<Recommendation>> {
     return this.prisma.recommendation.findUnique({
       where: { conversationId_benchmarkId: { conversationId, benchmarkId } },
