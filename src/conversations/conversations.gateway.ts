@@ -25,6 +25,7 @@ import type { RequestUser } from '@/common/types/request.type';
 
 @UseGuards(WsJwtAuthGuard)
 @WebSocketGateway({
+  path: '/api/socket.io',
   cors: {
     origin: '*',
   },
