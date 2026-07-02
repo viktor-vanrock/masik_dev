@@ -21,6 +21,7 @@
     "test:debug": "node --inspect-brk -r tsconfig-paths/register -r ts-node/register node_modules/.bin/jest --runInBand",
     "test:e2e": "jest --config ./test/jest-e2e.json",
     "prebuild": "prisma generate",
+    "catalog:import": "ts-node -r tsconfig-paths/register -r ./scripts/register.js scripts/catalog-import.ts",
     "db:up": "docker compose --env-file local/.env -f local/docker-compose.yml up -d",
     "db:down": "docker compose --env-file local/.env -f local/docker-compose.yml down",
     "db:logs": "docker compose --env-file local/.env -f local/docker-compose.yml logs -f db",
@@ -36,7 +37,9 @@
     "@nestjs/jwt": "^11.0.2",
     "@nestjs/passport": "^11.0.5",
     "@nestjs/platform-express": "^11.1.21",
+    "@nestjs/platform-socket.io": "^11.1.24",
     "@nestjs/swagger": "^11.4.3",
+    "@nestjs/websockets": "^11.1.24",
     "@prisma/adapter-pg": "^7.8.0",
     "@prisma/client": "^7.8.0",
     "bcrypt": "^6.0.0",
@@ -47,7 +50,7 @@
     "passport-local": "^1.0.0",
     "pg": "^8.21.0",
     "reflect-metadata": "^0.2.0",
-    "rxjs": "^7.8.1"
+    "ws": "^8.21.0"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.4",
@@ -63,6 +66,7 @@
     "@types/passport-local": "^1.0.38",
     "@types/pg": "^8.20.0",
     "@types/supertest": "^6.0.0",
+    "@types/ws": "^8.18.1",
     "dotenv": "^17.4.2",
     "eslint": "^9.39.4",
     "eslint-config-prettier": "^9.0.0",

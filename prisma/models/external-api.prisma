@@ -1,0 +1,20 @@
+model ExternalApiKey {
+  id String @id @default(uuid()) @db.Uuid
+
+  name        String  @db.VarChar(255)
+  keyHash     String  @map("key_hash") @db.VarChar(255)
+  keyPrefix   String  @map("key_prefix") @db.VarChar(32)
+  description String? @db.Text
+
+  expiresAt  DateTime? @map("expires_at") @db.Timestamptz(6)
+  revokedAt  DateTime? @map("revoked_at") @db.Timestamptz(6)
+  lastUsedAt DateTime? @map("last_used_at") @db.Timestamptz(6)
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@index([keyPrefix])
+  @@index([revokedAt])
+  @@index([expiresAt])
+  @@map("external_api_keys")
+}

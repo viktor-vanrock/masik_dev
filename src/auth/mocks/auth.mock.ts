@@ -17,6 +17,7 @@ export const AUTH_MOCK = {
   loginBody: {
     username: 'user1',
     password: 'Str0ngP@ssw0rd!',
+    email: 'user@email.com',
   },
 
   refreshBody: {
@@ -26,6 +27,7 @@ export const AUTH_MOCK = {
   registerBody: {
     username: 'user1',
     password: 'Str0ngP@ssw0rd!',
+    email: 'user@email.com',
   } satisfies RegisterDto,
 
   requestUser: {

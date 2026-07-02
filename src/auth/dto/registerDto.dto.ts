@@ -1,4 +1,4 @@
-import { IsNotEmpty, IsString, IsStrongPassword } from 'class-validator';
+import { IsEmail, IsNotEmpty, IsString, IsStrongPassword } from 'class-validator';
 
 export class RegisterDto {
   @IsString()
@@ -8,4 +8,8 @@ export class RegisterDto {
   @IsString()
   @IsStrongPassword()
   password!: string;
+
+  @IsEmail()
+  @IsNotEmpty()
+  email!: string;
 }

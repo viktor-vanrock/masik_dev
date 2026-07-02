@@ -1,4 +1,4 @@
-import { IsEnum, IsNotEmpty, IsOptional, IsString, IsStrongPassword } from 'class-validator';
+import { IsEmail, IsEnum, IsNotEmpty, IsOptional, IsString, IsStrongPassword } from 'class-validator';
 import { Role } from '@/common/enums/role.enum';
 
 export class CreateUserDto {
@@ -9,6 +9,10 @@ export class CreateUserDto {
   @IsString()
   @IsStrongPassword()
   password!: string;
+
+  @IsEmail()
+  @IsNotEmpty()
+  email!: string;
 
   @IsEnum(Role)
   @IsOptional()

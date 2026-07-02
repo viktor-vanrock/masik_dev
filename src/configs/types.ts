@@ -8,6 +8,7 @@ export type EnvType = {
 
 export type AdminUserEnvType = {
   username: string;
+  email: string;
   password: string;
 };
 
@@ -24,4 +25,17 @@ export type RedisEnvType = {
   password: string;
   host: string;
   port: number;
+};
+
+export type AgentMode = 'mock' | 'ws';
+
+export type AgentEnvType = {
+  mode: AgentMode;
+  wsUrl: string;
+  apiKey: string;
+  reconnectInitialDelayMs: number;
+  reconnectMaxDelayMs: number;
+  reconnectMaxAttempts: number;
+  heartbeatIntervalMs: number;
+  heartbeatTimeoutMs: number;
 };
