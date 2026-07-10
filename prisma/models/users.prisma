@@ -11,6 +11,8 @@ model User {
   password String @db.VarChar(255)
   role     Role   @default(USER)
 
+  externalApiKeys ExternalApiKey[]
+
   createdAt DateTime @default(now()) @db.Timestamptz(6)
   updatedAt DateTime @updatedAt @db.Timestamptz(6)
 

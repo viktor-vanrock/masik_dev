@@ -7,6 +7,7 @@ export type EnvType = {
 };
 
 export type AdminUserEnvType = {
+  seedEnabled: boolean;
   username: string;
   email: string;
   password: string;
@@ -38,4 +39,14 @@ export type AgentEnvType = {
   reconnectMaxAttempts: number;
   heartbeatIntervalMs: number;
   heartbeatTimeoutMs: number;
+};
+
+export type VaultEnvType = {
+  address: string;
+  token: string;
+  tokenFile: string;
+  namespace: string;
+  transitMount: string;
+  hmacKeyName: string;
+  timeoutMs: number;
 };

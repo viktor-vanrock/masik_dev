@@ -1,9 +1,13 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
+  ArrayNotEmpty,
+  ArrayUnique,
+  IsArray,
   IsDateString,
   IsNotEmpty,
   IsOptional,
   IsString,
+  Matches,
   MaxLength,
 } from 'class-validator';
 
@@ -23,6 +27,20 @@ export class CreateExternalApiKeyDto {
   @IsOptional()
   @IsString()
   description?: string;
+
+  @ApiPropertyOptional({
+    example: ['benchmark-tests:read'],
+    description:
+      'Permissions granted to the key. Defaults to benchmark-tests:read.',
+    type: [String],
+  })
+  @IsOptional()
+  @IsArray()
+  @ArrayNotEmpty()
+  @ArrayUnique()
+  @IsString({ each: true })
+  @Matches(/^[a-z0-9-]+:[a-z0-9-]+$/, { each: true })
+  scopes?: string[];
 
   @ApiPropertyOptional({
     example: '2027-01-01T00:00:00.000Z',

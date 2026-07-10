@@ -11,6 +11,7 @@ import adminConfig from '@/configs/admin.config';
 import agentConfig from '@/configs/agent.config';
 import configuration from '@/configs/configuration';
 import dbConfig from '@/configs/database.config';
+import vaultConfig from '@/configs/vault.config';
 import { ConversationsModule } from '@/conversations/conversations.module';
 import { HypothesesModule } from '@/hypotheses/hypotheses.module';
 import { MetricsModule } from '@/metrics/metrics.module';
@@ -28,6 +29,7 @@ import { ExternalApiModule } from './external-api/external-api.module';
         dbConfig,
         adminConfig,
         agentConfig,
+        vaultConfig,
         // redisConfig,
       ],
       cache: true,

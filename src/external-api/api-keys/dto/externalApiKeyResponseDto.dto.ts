@@ -8,17 +8,26 @@ export class ExternalApiKeyResponseDto {
   name!: string;
 
   @ApiProperty({
-    example: 'bcb_Tz9f4JdK...',
+    example: 'bcb_13aef98149a67b2e_V2R0-...',
     description:
       'Raw API key. It is returned only once during creation. Store it safely.',
   })
   apiKey!: string;
 
-  @ApiProperty({ example: 'bcb_Tz9f4Jd' })
+  @ApiProperty({ example: 'bcb_13aef98149a67b2e' })
   keyPrefix!: string;
 
   @ApiPropertyOptional({ example: 'Key for external benchmark agent' })
   description?: string;
+
+  @ApiProperty({ example: ['benchmark-tests:read'], type: [String] })
+  scopes!: string[];
+
+  @ApiProperty({ example: 'ACTIVE', enum: ['ACTIVE', 'REVOKED'] })
+  status!: string;
+
+  @ApiPropertyOptional({ example: 'aa08db50-2f46-4f38-a6b7-cb4ad24988c7' })
+  owner?: string;
 
   @ApiPropertyOptional({ example: '2027-01-01T00:00:00.000Z' })
   expiresAt?: string;
@@ -34,11 +43,20 @@ export class ExternalApiKeyPublicDto {
   @ApiProperty({ example: 'benchmark-agent-prod' })
   name!: string;
 
-  @ApiProperty({ example: 'bcb_Tz9f4Jd' })
+  @ApiProperty({ example: 'bcb_13aef98149a67b2e' })
   keyPrefix!: string;
 
   @ApiPropertyOptional({ example: 'Key for external benchmark agent' })
   description?: string;
+
+  @ApiProperty({ example: ['benchmark-tests:read'], type: [String] })
+  scopes!: string[];
+
+  @ApiProperty({ example: 'ACTIVE', enum: ['ACTIVE', 'REVOKED'] })
+  status!: string;
+
+  @ApiPropertyOptional({ example: 'aa08db50-2f46-4f38-a6b7-cb4ad24988c7' })
+  owner?: string;
 
   @ApiPropertyOptional({ example: '2027-01-01T00:00:00.000Z' })
   expiresAt?: string;

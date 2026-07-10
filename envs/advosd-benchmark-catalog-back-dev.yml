@@ -5,7 +5,7 @@ image:
   pullPolicy: IfNotPresent
   command: ['sh', '-c']
   args: ['. /vault/secrets/config && export NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt && npm run prisma:migrate:deploy && npm run start:prod']
-  
+
 imagePullSecrets:
   - name: gitlab-registry-secret
 
@@ -17,6 +17,7 @@ serviceAccount:
 
 podAnnotations:
   vault.hashicorp.com/agent-inject: 'true'
+  vault.hashicorp.com/agent-inject-token: 'true'
   vault.hashicorp.com/agent-inject-secret-config: 'rndbtoc/benchmark-catalog-back'
   vault.hashicorp.com/role: 'd-rndbtoc'
   vault.hashicorp.com/agent-inject-template-config: |
