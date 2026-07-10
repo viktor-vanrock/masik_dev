@@ -1,8 +1,9 @@
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { hashValue } from '@/common/utils/hashValue';
 import { Role } from '@/common/enums/role.enum';
 import { AdminUserEnvType } from '@/configs/types';
-import { UsersService } from './users.service';
+import { PrismaService } from '@/prisma/prisma.service';
 
 @Injectable()
 export class AdminSeeder implements OnModuleInit {
@@ -10,52 +11,79 @@ export class AdminSeeder implements OnModuleInit {
 
   constructor(
     private readonly configService: ConfigService,
-    private readonly usersService: UsersService
+    private readonly prisma: PrismaService
   ) {}
 
   async onModuleInit() {
-    const env = this.configService.get<string>('nodeEnv');
-
-    if (env !== 'dev') {
-      return;
-    }
-
-    const { username, password, email } =
+    const { seedEnabled, username, password, email } =
       this.configService.getOrThrow<AdminUserEnvType>('admin');
 
-    if (!username || !password || !email) {
-      this.logger.warn(
-        'Admin seed skipped: ADMIN_USERNAME or ADMIN_PASSWORD env not set'
-      );
+    if (!seedEnabled) {
+      this.logger.debug('Admin seed skipped: ADMIN_SEED_ENABLED is not true');
 
       return;
     }
 
-    try {
-      const existingUser =
-        await this.usersService.findUserByUsername(username);
+    if (!username || !password || !email) {
+      throw new Error(
+        'Admin seed enabled, but ADMIN_LOGIN, ADMIN_EMAIL or ADMIN_PASSWORD is not set'
+      );
+    }
 
-      if (existingUser) {
-        this.logger.debug(
-          `SuperUser "${username}" already exists, seed skipped`
+    await this.prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`
+        SELECT pg_advisory_xact_lock(hashtext('benchmark_catalog_admin_seed')::bigint)
+      `;
+
+      const existingSuperUser = await tx.user.findFirst({
+        where: {
+          role: Role.SuperUser,
+        },
+      });
+
+      if (existingSuperUser) {
+        this.logger.log(
+          `SuperUser already exists: id="${existingSuperUser.id}", seed skipped`
         );
 
         return;
       }
 
-      await this.usersService.createUser({
-        username,
-        email,
-        password,
-        role: Role.SuperUser,
+      const existingUser = await tx.user.findUnique({
+        where: {
+          username,
+        },
       });
 
-      this.logger.log(`Seeded SuperUser: ${username}`);
-    } catch (error) {
-      const message =
-        error instanceof Error ? error.message : String(error);
+      if (existingUser) {
+        await tx.user.update({
+          where: {
+            id: existingUser.id,
+          },
+          data: {
+            role: Role.SuperUser,
+          },
+        });
 
-      this.logger.warn(`Admin seed failed: ${message}`);
-    }
+        this.logger.log(
+          `Existing user "${username}" promoted to SuperUser`
+        );
+
+        return;
+      }
+
+      const passwordHash = await hashValue(password);
+
+      const admin = await tx.user.create({
+        data: {
+          username,
+          email,
+          password: passwordHash,
+          role: Role.SuperUser,
+        },
+      });
+
+      this.logger.log(`Seeded SuperUser: id="${admin.id}", username="${username}"`);
+    });
   }
 }

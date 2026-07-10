@@ -17,8 +17,10 @@ import {
   ApiOperation,
   ApiTags,
 } from '@nestjs/swagger';
+import { CurrentUser } from '@/common/decorators/currentUser.decorator';
 import { Roles } from '@/common/decorators/role.decorator';
 import { Role } from '@/common/enums/role.enum';
+import { type RequestUser } from '@/common/types/request.type';
 import { CreateExternalApiKeyDto } from './dto/createExternalApiKeyDto.dto';
 import { ExternalApiKeyResponseDto, ExternalApiKeyPublicDto } from './dto/externalApiKeyResponseDto.dto';
 import { ExternalApiKeysService } from './external-api-keys.service';
@@ -38,9 +40,10 @@ export class ExternalApiKeysController {
   })
   @ApiCreatedResponse({ type: ExternalApiKeyResponseDto })
   async createApiKey(
-    @Body() body: CreateExternalApiKeyDto
+    @Body() body: CreateExternalApiKeyDto,
+    @CurrentUser() user: RequestUser
   ): Promise<ExternalApiKeyResponseDto> {
-    return this.apiKeysService.createApiKey(body);
+    return this.apiKeysService.createApiKey(body, user.id);
   }
 
   @Roles(Role.Admin, Role.SuperUser)

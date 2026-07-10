@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { PrismaModule } from '@/prisma/prisma.module';
+import { VaultModule } from '@/vault/vault.module';
 import { ExternalApiKeysController } from './api-keys/external-api-keys.controller';
 import { ExternalApiKeysService } from './api-keys/external-api-keys.service';
 import { ExternalApiKeyGuard } from './api-keys/guards/external-api-key.guard';
@@ -8,7 +9,7 @@ import { ExternalBenchmarkTestsMapper } from './benchmark-tests/external-benchma
 import { ExternalBenchmarkTestsService } from './benchmark-tests/external-benchmark-tests.service';
 
 @Module({
-  imports: [PrismaModule],
+  imports: [PrismaModule, VaultModule],
   controllers: [
     ExternalApiKeysController,
     ExternalBenchmarkTestsController,

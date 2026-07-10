@@ -14,6 +14,7 @@ import {
   ApiTags,
 } from '@nestjs/swagger';
 import { Public } from '@/common/decorators/public.decorator';
+import { ExternalApiScopes } from '../api-keys/decorators/external-api-scopes.decorator';
 import { ExternalApiKeyGuard } from '../api-keys/guards/external-api-key.guard';
 import { ExternalBenchmarkTestListResponseDto, ExternalBenchmarkTestDto } from './dto/externalBenchmarkTestResponseDto.dto';
 import { ExternalBenchmarkTestSearchDto } from './dto/externalBenchmarkTestSearchDto.dto';
@@ -28,6 +29,7 @@ import { ExternalBenchmarkTestsService } from './external-benchmark-tests.servic
   required: true,
 })
 @Public()
+@ExternalApiScopes('benchmark-tests:read')
 @UseGuards(ExternalApiKeyGuard)
 @Controller('external/v1/benchmark-tests')
 export class ExternalBenchmarkTestsController {
