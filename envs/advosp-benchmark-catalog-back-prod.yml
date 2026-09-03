@@ -24,6 +24,33 @@ podAnnotations:
     {{- with secret "rndbtoc/benchmark-catalog-back" -}}
     {{ range $k, $v := .Data.data }}export {{ $k }}={{ $v }}
     {{ end }}{{- end -}}
+podAnnotations:
+  vault.hashicorp.com/agent-inject: 'true'
+  vault.hashicorp.com/agent-inject-token: 'true'
+  vault.hashicorp.com/agent-inject-secret-config: 'rndbtoc/benchmark-catalog-back'
+  vault.hashicorp.com/role: 'p-rndbtoc'
+  vault.hashicorp.com/agent-inject-template-config: |
+    {{- with secret "rndbtoc/benchmark-catalog-back" -}}
+    {{ range $k, $v := .Data.data }}export {{ $k }}={{ $v }}
+    {{ end }}{{- end -}}
+  vault.hashicorp.com/agent-inject-secret-kafka-cert: 'pki_int_ca/issue/rndbtoc'
+  vault.hashicorp.com/agent-inject-file-kafka-cert: 'kafka-cert.pem'
+  vault.hashicorp.com/agent-inject-template-kafka-cert: |
+    {{- with secret "pki_int_ca/issue/rndbtoc" "common_name=benchmark-catalog-back.p-rndbtoc" "ttl=720h" -}}
+    {{ .Data.certificate }}
+    {{- end -}}
+  vault.hashicorp.com/agent-inject-secret-kafka-key: 'pki_int_ca/issue/rndbtoc'
+  vault.hashicorp.com/agent-inject-file-kafka-key: 'kafka-key.pem'
+  vault.hashicorp.com/agent-inject-template-kafka-key: |
+    {{- with secret "pki_int_ca/issue/rndbtoc" "common_name=benchmark-catalog-back.p-rndbtoc" "ttl=720h" -}}
+    {{ .Data.private_key }}
+    {{- end -}}
+  vault.hashicorp.com/agent-inject-secret-kafka-ca: 'pki_int_ca/issue/rndbtoc'
+  vault.hashicorp.com/agent-inject-file-kafka-ca: 'kafka-ca.pem'
+  vault.hashicorp.com/agent-inject-template-kafka-ca: |
+    {{- with secret "pki_int_ca/issue/rndbtoc" "common_name=benchmark-catalog-back.p-rndbtoc" "ttl=720h" -}}
+    {{ .Data.issuing_ca }}
+    {{- end -}}
 
 service:
   enabled: true
