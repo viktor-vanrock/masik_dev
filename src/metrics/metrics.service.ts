@@ -9,7 +9,11 @@ import {
 } from '@nestjs/common';
 import { PaginationDto } from '@/common/dtos/paginationDto.dto';
 import { InfiniteDataResponseType } from '@/common/types/infiniteDataResponse.type';
-import { MetricDefinition, Prisma } from '@/generated/prisma/client';
+import {
+  MetricDefinition,
+  MetricResult,
+  Prisma,
+} from '@/generated/prisma/client';
 import { CreateMetricDefinitionDto } from './dto/create-metric-definition.dto';
 import { CreateMetricResultDto } from './dto/create-metric-result.dto';
 import { CreateModelDto } from './dto/create-model.dto';
@@ -224,8 +228,18 @@ export class MetricsService implements OnModuleInit {
     return this.metricsRepository.createMetricResult(data);
   }
 
-  async findMetricResultsByTestId(testId: string) {
-    return await this.metricsRepository.findMetricResultsByTestId(testId);
+  async findMetricResultsByTestId(
+    testId: string,
+    queryParams: PaginationDto
+  ): Promise<InfiniteDataResponseType<MetricResult>> {
+    this.logger.debug(
+      `Fetching metric results for benchmark test id="${testId}"`
+    );
+
+    return await this.metricsRepository.findMetricResultsByTestId(
+      testId,
+      queryParams
+    );
   }
 
   // ------------------------------------------------------------------

@@ -13,9 +13,9 @@ import {
 } from '@nestjs/common';
 import {
   ApiBadRequestResponse,
-  ApiBearerAuth,
   ApiBody,
   ApiConflictResponse,
+  ApiCookieAuth,
   ApiCreatedResponse,
   ApiExtraModels,
   ApiForbiddenResponse,
@@ -28,6 +28,7 @@ import {
   ApiUnauthorizedResponse,
   getSchemaPath,
 } from '@nestjs/swagger';
+import { AUTH_COOKIE_NAME } from '@/auth/cookie/authCookie';
 import { Public } from '@/common/decorators/public.decorator';
 import { Roles } from '@/common/decorators/role.decorator';
 import { Role } from '@/common/enums/role.enum';
@@ -57,7 +58,6 @@ const ALLOWED_PAIRS_DESCRIPTION =
   '- `domains/domains`, `domains/subdomains`';
 
 @ApiTags('catalog/settings')
-@ApiBearerAuth()
 @ApiUnauthorizedResponse({ description: 'Missing or invalid JWT token' })
 @ApiExtraModels(
   DictionaryItemResponseDto,
@@ -97,6 +97,7 @@ export class SettingsController {
   }
 
   @Get(':category/:type')
+  @ApiCookieAuth(AUTH_COOKIE_NAME)
   @ApiOperation({
     summary: 'List dictionary entries (admin view)',
     description:
@@ -132,6 +133,7 @@ export class SettingsController {
   }
 
   @Get(':category/:type/:id')
+  @ApiCookieAuth(AUTH_COOKIE_NAME)
   @ApiOperation({
     summary: 'Get dictionary entry by id (admin view)',
     description:
@@ -158,6 +160,7 @@ export class SettingsController {
   }
 
   @Roles(Role.Admin, Role.SuperUser)
+  @ApiCookieAuth(AUTH_COOKIE_NAME)
   @Post(':category/:type')
   @ApiOperation({
     summary: 'Create dictionary entry',
@@ -201,6 +204,7 @@ export class SettingsController {
   }
 
   @Roles(Role.Admin, Role.SuperUser)
+  @ApiCookieAuth(AUTH_COOKIE_NAME)
   @Patch(':category/:type/:id')
   @ApiOperation({
     summary: 'Update dictionary entry',
@@ -245,6 +249,7 @@ export class SettingsController {
   }
 
   @Roles(Role.Admin, Role.SuperUser)
+  @ApiCookieAuth(AUTH_COOKIE_NAME)
   @Delete(':category/:type/:id')
   @HttpCode(HttpStatus.NO_CONTENT)
   @ApiOperation({

@@ -1,7 +1,7 @@
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { hashValue } from '@/common/utils/hashValue';
 import { Role } from '@/common/enums/role.enum';
+import { hashValue } from '@/common/utils/hashValue';
 import { AdminUserEnvType } from '@/configs/types';
 import { PrismaService } from '@/prisma/prisma.service';
 

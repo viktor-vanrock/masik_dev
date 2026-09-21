@@ -59,6 +59,18 @@ export class RecommendationsRepository implements IRecommendationsRepository {
     });
   }
 
+  async findByIdForUser(
+    id: string,
+    userId: string
+  ): Promise<Nullable<Recommendation>> {
+    return this.prisma.recommendation.findFirst({
+      where: {
+        id,
+        conversation: { userId },
+      },
+    });
+  }
+
   async findByConversationAndBenchmark(
     conversationId: string,
     benchmarkId: string

@@ -1,7 +1,7 @@
 services:
   db:
     container_name: benchmark_catalog_db
-    image: postgres:16-alpine
+    image: pgvector/pgvector:0.8.1-pg16
 
     environment:
       POSTGRES_DB: ${DB_NAME}

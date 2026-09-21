@@ -11,7 +11,8 @@ import {
   Post,
   Query,
 } from '@nestjs/common';
-import { ApiBearerAuth, ApiResponse, ApiTags } from '@nestjs/swagger';
+import { ApiCookieAuth, ApiResponse, ApiTags } from '@nestjs/swagger';
+import { AUTH_COOKIE_NAME } from '@/auth/cookie/authCookie';
 import { CurrentUser } from '@/common/decorators/currentUser.decorator';
 import { Roles } from '@/common/decorators/role.decorator';
 import { PaginationDto } from '@/common/dtos/paginationDto.dto';
@@ -22,7 +23,7 @@ import { UpdateUserDto } from './dto/updateUserDto.dto';
 import { UsersService } from './users.service';
 
 @ApiTags('users')
-@ApiBearerAuth()
+@ApiCookieAuth(AUTH_COOKIE_NAME)
 @Controller('users')
 export class UsersController {
   constructor(private readonly usersService: UsersService) {}

@@ -141,7 +141,7 @@ function normalizeDbKey(v: string): string {
 }
 
 function emptyToNull(v: string | null | undefined): string | null {
-  if (!v || v.trim() === '') return null;
+  if (!v || '' === v.trim()) return null;
   return v;
 }
 
@@ -187,9 +187,9 @@ function reqStr(
   obj: Record<string, unknown>,
   field: string,
   ctx: string,
-  errors: string[],
+  errors: string[]
 ): boolean {
-  if (typeof obj[field] !== 'string' || !(obj[field] as string).trim()) {
+  if (typeof obj[field] !== 'string' || !(obj[field]).trim()) {
     errors.push(`${ctx}: "${field}" must be a non-empty string`);
     return false;
   }
@@ -204,7 +204,7 @@ function reqArray(
   obj: Record<string, unknown>,
   field: string,
   ctx: string,
-  errors: string[],
+  errors: string[]
 ): boolean {
   if (!Array.isArray(obj[field])) {
     errors.push(`${ctx}: "${field}" must be an array`);
@@ -229,10 +229,10 @@ function optNum(obj: Record<string, unknown>, field: string, ctx: string, errors
 
 function optInt(obj: Record<string, unknown>, field: string, ctx: string, errors: string[]): void {
   const v = obj[field];
-  if (v === null || v === undefined) return;
+  if (null === v || v === undefined) return;
   if (typeof v !== 'number' || !Number.isInteger(v)) {
     errors.push(
-      `${ctx}: "${field}" must be an integer or null, got ${typeof v === 'number' ? v : typeof v}`,
+      `${ctx}: "${field}" must be an integer or null, got ${'number' === typeof v ? v : typeof v}`
     );
   }
 }
@@ -324,8 +324,8 @@ function validateStructure(raw: unknown): { errors: string[]; json: CatalogJson 
         const it = item as Record<string, unknown>;
         reqStr(it, 'name', `taxonomy.${key}[${i}]`, errors);
         reqStr(it, 'nameEn', `taxonomy.${key}[${i}]`, errors);
-        if (key === 'SubGroup') reqStr(it, 'macroGroup', `taxonomy.SubGroup[${i}]`, errors);
-        if (key === 'Subdomain') reqStr(it, 'domain', `taxonomy.Subdomain[${i}]`, errors);
+        if ('SubGroup' === key) reqStr(it, 'macroGroup', `taxonomy.SubGroup[${i}]`, errors);
+        if ('Subdomain' === key) reqStr(it, 'domain', `taxonomy.Subdomain[${i}]`, errors);
       }
     }
 
@@ -352,8 +352,7 @@ function validateStructure(raw: unknown): { errors: string[]; json: CatalogJson 
     }
   }
 
-  if (!reqArray(obj, 'BenchmarkTest', 'Root', errors)) {
-  } else {
+  if (!reqArray(obj, 'BenchmarkTest', 'Root', errors)) {} else {
     for (const [i, t] of (obj.BenchmarkTest as unknown[]).entries()) {
       if (!t || typeof t !== 'object' || Array.isArray(t)) {
         errors.push(`BenchmarkTest[${i}]: must be an object`);
@@ -394,7 +393,7 @@ function validateStructure(raw: unknown): { errors: string[]; json: CatalogJson 
           // output: must be a string but can be "" (NOT NULL, intentionally empty per source data)
           if (typeof e.output !== 'string') {
             errors.push(
-              `${ctx}.examples[${j}].output must be a string (can be empty), got ${typeof e.output}`,
+              `${ctx}.examples[${j}].output must be a string (can be empty), got ${typeof e.output}`
             );
           }
           optStr(e, 'explanation', `${ctx}.examples[${j}]`, errors);
@@ -439,7 +438,7 @@ function validateStructure(raw: unknown): { errors: string[]; json: CatalogJson 
       }
 
       optStr(it, 'validationStatus', ctx, errors);
-      const rawStatus = typeof it.validationStatus === 'string' ? it.validationStatus : null;
+      const rawStatus = 'string' === typeof it.validationStatus ? it.validationStatus : null;
       const status = emptyToNull(rawStatus);
       if (status !== null && !VALID_STATUSES.has(status)) {
         errors.push(`${ctx}.validationStatus "${status}" is not a valid BenchmarkValidationStatus`);
@@ -455,7 +454,7 @@ function checkDupes<T>(
   items: T[],
   keyFn: (item: T) => string,
   label: string,
-  errors: string[],
+  errors: string[]
 ): void {
   const seen = new Set<string>();
   for (const item of items) {
@@ -469,7 +468,7 @@ function checkArrayDupes(
   values: string[],
   keyFn: (v: string) => string,
   ctx: string,
-  errors: string[],
+  errors: string[]
 ): void {
   const seen = new Set<string>();
   for (const v of values) {
@@ -490,7 +489,7 @@ function validateReferences(json: CatalogJson): string[] {
   }
 
   for (const [key, items] of Object.entries(tax) as [string, TaxonomyItem[]][]) {
-    if (!Array.isArray(items) || items.length === 0) continue;
+    if (!Array.isArray(items) || 0 === items.length) continue;
     checkDupes(items, (x) => normalizeDbKey(x.name), `taxonomy.${key} name`, errors);
     checkDupes(items, (x) => normalizeDbKey(x.nameEn), `taxonomy.${key} nameEn`, errors);
   }
@@ -498,14 +497,14 @@ function validateReferences(json: CatalogJson): string[] {
   for (const [, items] of collectByNormalizedName(tax.SubGroup)) {
     if (items.length > 1) {
       errors.push(
-        `SubGroup name "${items[0].name}" is globally ambiguous: tests reference subGroups by name only`,
+        `SubGroup name "${items[0].name}" is globally ambiguous: tests reference subGroups by name only`
       );
     }
   }
   for (const [, items] of collectByNormalizedName(tax.Subdomain)) {
     if (items.length > 1) {
       errors.push(
-        `Subdomain name "${items[0].name}" is globally ambiguous: tests reference subdomains by name only`,
+        `Subdomain name "${items[0].name}" is globally ambiguous: tests reference subdomains by name only`
       );
     }
   }
@@ -534,7 +533,7 @@ function validateReferences(json: CatalogJson): string[] {
       const existingIndex = benchmarkAliasMap.get(key);
       if (existingIndex !== undefined && existingIndex !== index) {
         errors.push(
-          `Benchmark alias "${alias}" is ambiguous: resolves to multiple Benchmark records`,
+          `Benchmark alias "${alias}" is ambiguous: resolves to multiple Benchmark records`
         );
       } else {
         benchmarkAliasMap.set(key, index);
@@ -572,7 +571,7 @@ function validateReferences(json: CatalogJson): string[] {
 
     if (t.capabilities.length > 0) {
       errors.push(
-        `${ctx}: capabilities are not supported in v1 (found ${t.capabilities.length} items)`,
+        `${ctx}: capabilities are not supported in v1 (found ${t.capabilities.length} items)`
       );
     }
 
@@ -628,7 +627,7 @@ type DictMaps = {
 async function upsertDicts(tx: Prisma.TransactionClient, json: CatalogJson): Promise<DictMaps> {
   const tax = json.taxonomy;
 
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+
   async function upsertRoot(model: any, items: TaxonomyItem[]): Promise<Map<string, string>> {
     const map = new Map<string, string>();
     for (const item of items) {
@@ -697,7 +696,7 @@ async function upsertDicts(tx: Prisma.TransactionClient, json: CatalogJson): Pro
 async function replaceMetrics(
   tx: Prisma.TransactionClient,
   testId: string,
-  rawMetricNames: string[],
+  rawMetricNames: string[]
 ): Promise<number> {
   await tx.benchmarkTestMetric.deleteMany({ where: { testId } });
 
@@ -745,7 +744,7 @@ async function replaceM2m(
   tx: Prisma.TransactionClient,
   testId: string,
   t: BenchmarkTestJson,
-  maps: DictMaps,
+  maps: DictMaps
 ): Promise<number> {
   let count = 0;
 
@@ -851,7 +850,7 @@ async function replaceM2m(
 async function replaceChildren(
   tx: Prisma.TransactionClient,
   testId: string,
-  t: BenchmarkTestJson,
+  t: BenchmarkTestJson
 ): Promise<number> {
   let count = 0;
 
@@ -954,7 +953,7 @@ async function runImport(json: CatalogJson, prisma: PrismaClient): Promise<void>
         const benchmarkId = benchmarkMap.get(normalizeDbKey(t.benchmark))!;
         const nameEn = normalizeText(t.nameEn);
         const validationStatus = emptyToNull(
-          t.validationStatus,
+          t.validationStatus
         ) as BenchmarkValidationStatus | null;
 
         const scalarData = {
@@ -1028,7 +1027,7 @@ async function runImport(json: CatalogJson, prisma: PrismaClient): Promise<void>
         summary.testsUpserted++;
       }
     },
-    { timeout: 60_000, maxWait: 10_000 },
+    { timeout: 60_000, maxWait: 10_000 }
   );
 
   console.log('\n✓ Import complete');
@@ -1093,7 +1092,7 @@ async function main(): Promise<void> {
     const tax = json!.taxonomy;
     console.log('\nDry-run summary (nothing written).');
     console.log(
-      'Note: dry-run is file-only in v1 — validates structure, duplicates, and references',
+      'Note: dry-run is file-only in v1 — validates structure, duplicates, and references'
     );
     console.log('inside the file, but does not compare against the current database state.');
     console.log(`  MacroGroup    : ${tax.MacroGroup.length}`);

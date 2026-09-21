@@ -3,8 +3,8 @@ replicaCount: 1
 image:
   repository: registry.sberdevices.ru/rndbtoc/benchmark-catalog/benchmark-catalog-back/benchmark-catalog-back
   pullPolicy: IfNotPresent
-  command: ['sh', '-c']
-  args: ['. /vault/secrets/config && export NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt && npm run prisma:migrate:deploy && npm run start:prod']
+  command: ['sh']
+  args: ['scripts/run-runtime.sh', 'serve']
 
 imagePullSecrets:
   - name: gitlab-registry-secret
@@ -23,7 +23,7 @@ podAnnotations:
   vault.hashicorp.com/role: 'p-rndbtoc'
   vault.hashicorp.com/agent-inject-template-config: |
     {{- with secret "rndbtoc/benchmark-catalog-back" -}}
-    {{ range $k, $v := .Data.data }}export {{ $k }}={{ $v }}
+    {{ range $k, $v := .Data.data }}export {{ $k }}="$(printf '%s' '{{ printf "%v" $v | base64Encode }}' | base64 -d)"
     {{ end }}{{- end -}}
   vault.hashicorp.com/agent-inject-secret-kafka-cert: 'pki_int_ca/issue/rndbtoc'
   vault.hashicorp.com/agent-inject-file-kafka-cert: 'kafka-cert.pem'
@@ -86,8 +86,16 @@ volumeMounts:
     mountPath: "/var/run"
 
 livenessProbe:
-  tcpSocket:
+  httpGet:
+    path: /api/health/live
     port: 3000
+  periodSeconds: 10
+  timeoutSeconds: 3
+  failureThreshold: 3
 readinessProbe:
-  tcpSocket:
+  httpGet:
+    path: /api/health/ready
     port: 3000
+  periodSeconds: 5
+  timeoutSeconds: 3
+  failureThreshold: 3

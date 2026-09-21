@@ -12,11 +12,12 @@ import { benchmarkTestRepositoryProvider } from './benchmark-test/repository/ben
 import { CatalogController } from './catalog-view/catalog.controller';
 import { CatalogService } from './catalog-view/catalog.service';
 import { catalogRepositoryProvider } from './catalog-view/repository/catalog.repository.provider';
+import { BenchmarkSearchModule } from './search/benchmark-search.module';
 import { SettingsModule } from './settings/settings.module';
 
 
 @Module({
-  imports: [SettingsModule],
+  imports: [SettingsModule, BenchmarkSearchModule],
   controllers: [
     BenchmarkController,
     CatalogController,
@@ -39,6 +40,7 @@ import { SettingsModule } from './settings/settings.module';
     BenchmarkService,
     CatalogService,
     SettingsModule,
+    BenchmarkSearchModule,
   ],
 })
 export class CatalogModule {}

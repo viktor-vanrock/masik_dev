@@ -12,8 +12,8 @@ import {
 } from '@nestjs/common';
 import {
   ApiBadRequestResponse,
-  ApiBearerAuth,
   ApiConflictResponse,
+  ApiCookieAuth,
   ApiCreatedResponse,
   ApiForbiddenResponse,
   ApiNoContentResponse,
@@ -23,6 +23,7 @@ import {
   ApiTags,
   ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
+import { AUTH_COOKIE_NAME } from '@/auth/cookie/authCookie';
 import { Public } from '@/common/decorators/public.decorator';
 import { Roles } from '@/common/decorators/role.decorator';
 import { Role } from '@/common/enums/role.enum';
@@ -32,7 +33,6 @@ import { CreateBenchmarkTestDto } from './dto/createBenchmarkTest.dto';
 import { UpdateBenchmarkTestDto } from './dto/updateBenchmarkTest.dto';
 
 @ApiTags('benchmark-tests')
-@ApiBearerAuth()
 @ApiUnauthorizedResponse({ description: 'Missing or invalid JWT token' })
 @Controller('benchmark-tests')
 export class BenchmarkTestController {
@@ -77,6 +77,7 @@ export class BenchmarkTestController {
   }
 
   @Roles(Role.Admin, Role.SuperUser)
+  @ApiCookieAuth(AUTH_COOKIE_NAME)
   @Post()
   @ApiOperation({
     summary: 'Create benchmark test',
@@ -94,6 +95,7 @@ export class BenchmarkTestController {
   }
 
   @Roles(Role.Admin, Role.SuperUser)
+  @ApiCookieAuth(AUTH_COOKIE_NAME)
   @Patch(':id')
   @ApiOperation({
     summary: 'Update benchmark test',
@@ -115,6 +117,7 @@ export class BenchmarkTestController {
   }
 
   @Roles(Role.Admin, Role.SuperUser)
+  @ApiCookieAuth(AUTH_COOKIE_NAME)
   @Post(':id/restore')
   @HttpCode(200)
   @ApiOperation({
@@ -131,6 +134,7 @@ export class BenchmarkTestController {
   }
 
   @Roles(Role.SuperUser)
+  @ApiCookieAuth(AUTH_COOKIE_NAME)
   @HttpCode(204)
   @ApiOperation({
     summary: 'Soft delete benchmark test',

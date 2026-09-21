@@ -11,7 +11,9 @@ import {
   Post,
   Query,
 } from '@nestjs/common';
-import { ApiBearerAuth, ApiCreatedResponse, ApiOkResponse, ApiOperation, ApiTags } from '@nestjs/swagger';
+import { ApiCookieAuth, ApiCreatedResponse, ApiOkResponse, ApiOperation, ApiTags } from '@nestjs/swagger';
+import { AUTH_COOKIE_NAME } from '@/auth/cookie/authCookie';
+import { Public } from '@/common/decorators/public.decorator';
 import { Roles } from '@/common/decorators/role.decorator';
 import { PaginationDto } from '@/common/dtos/paginationDto.dto';
 import { Role } from '@/common/enums/role.enum';
@@ -22,7 +24,7 @@ import { UpdateMetricDefinitionDto } from './dto/update-metric-definition.dto';
 import { MetricsService } from './metrics.service';
 
 @ApiTags('metrics')
-@ApiBearerAuth()
+@ApiCookieAuth(AUTH_COOKIE_NAME)
 @Controller('metrics')
 export class MetricsController {
   constructor(private readonly metricsService: MetricsService) {}
@@ -36,11 +38,6 @@ export class MetricsController {
   @Get()
   async findAllMetrics(@Query() queryParams: PaginationDto) {
     return await this.metricsService.findAllMetrics(queryParams);
-  }
-
-  @Get(':id')
-  async findMetricById(@Param('id', new ParseUUIDPipe()) id: string) {
-    return await this.metricsService.findMetricById(id);
   }
 
   @Roles(Role.Admin, Role.SuperUser)
@@ -78,6 +75,7 @@ export class MetricsController {
     return this.metricsService.createModel(body);
   }
 
+  @Public()
   @Get('models')
   @ApiOperation({ summary: 'Get all models' })
   @ApiOkResponse({ description: 'Models list' })
@@ -92,9 +90,23 @@ export class MetricsController {
     return this.metricsService.createMetricResult(body);
   }
 
+  @Public()
   @Get('tests/:testId/results')
   @ApiOperation({ summary: 'Get metric results by benchmark test id' })
-  findMetricResultsByTestId(@Param('testId') testId: string) {
-    return this.metricsService.findMetricResultsByTestId(testId);
+  findMetricResultsByTestId(
+    @Param('testId') testId: string,
+    @Query() queryParams: PaginationDto
+  ) {
+    return this.metricsService.findMetricResultsByTestId(
+      testId,
+      queryParams
+    );
+  }
+
+  // Parameterized routes must be declared after static routes (for example
+  // `/models`), otherwise Express treats the static segment as `:id`.
+  @Get(':id')
+  async findMetricById(@Param('id', new ParseUUIDPipe()) id: string) {
+    return await this.metricsService.findMetricById(id);
   }
 }

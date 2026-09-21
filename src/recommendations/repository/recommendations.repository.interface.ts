@@ -19,6 +19,11 @@ export abstract class IRecommendationsRepository {
 
   abstract findById(id: string): Promise<Nullable<Recommendation>>;
 
+  abstract findByIdForUser(
+    id: string,
+    userId: string,
+  ): Promise<Nullable<Recommendation>>;
+
   abstract findByConversationAndBenchmark(
     conversationId: string,
     benchmarkId: string

@@ -5,7 +5,15 @@ export enum WsEvent {
   SendMessage = 'send_message',
   AgentMessage = 'agent_message',
 
-  // рекомендации
+  // поиск рекомендаций
+  RequestRecommendations = 'request_recommendations',
+  RecommendationRequestAccepted =
+    'recommendation_request_accepted',
+  RecommendationResult = 'recommendation_result',
+  StartBenchmarkCreation = 'start_benchmark_creation',
+  BenchmarkCreationStarted = 'benchmark_creation_started',
+
+  // действия с полученными рекомендациями
   SelectRecommendation = 'select_recommendation',
   RejectRecommendation = 'reject_recommendation',
   RecommendationUpdated = 'recommendation_updated',

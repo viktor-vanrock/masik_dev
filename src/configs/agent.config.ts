@@ -3,13 +3,21 @@ import { parseIntWithFallback } from '@/common/utils/parseIntWithFallback';
 import { AgentEnvType, AgentMode } from './types';
 
 const parseMode = (value: string | undefined): AgentMode => {
-  return 'ws' === value ? 'ws' : 'mock';
+  const configured = value?.trim();
+  if ('mock' === configured || 'ws' === configured) return configured;
+  if (configured) {
+    throw new Error('AGENT_MODE must be either "mock" or "ws".');
+  }
+
+  return 'ws';
 };
 
 export default registerAs('agent', (): AgentEnvType => ({
   mode: parseMode(process.env.AGENT_MODE),
-  wsUrl: process.env.THIRD_PARTY_WS_URL ?? '',
-  apiKey: process.env.THIRD_PARTY_API_KEY ?? '',
+  wsUrl: process.env.THIRD_PARTY_WS_URL ?? 'ws://agent-bench-factory:8000/ws/interviewer',
+  selectionUrl: process.env.FACTORY_SELECTION_URL?.trim(),
+  selectionTimeoutMs: parseIntWithFallback(process.env.FACTORY_SELECTION_TIMEOUT_MS, 195_000),
+  apiKey: process.env.THIRD_PARTY_API_KEY?.trim() ?? '',
   reconnectInitialDelayMs: parseIntWithFallback(
     process.env.AGENT_RECONNECT_INITIAL_DELAY_MS, 500
   ),

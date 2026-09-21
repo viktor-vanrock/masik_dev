@@ -17,7 +17,73 @@ model Recommendation {
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  @@index([conversationId])
   @@unique([conversationId, benchmarkId])
+  @@index([conversationId])
   @@map("recommendations")
+}
+
+enum RecommendationRequestStatus {
+  // Запрос сохранён и ожидает прямые GigaChat/pgvector/full-text вызовы Catalogue.
+  pending
+
+  // Catalogue успешно сохранил результат.
+  // Пустой список рекомендаций тоже считается completed.
+  completed
+
+  // Поиск не удалось выполнить (например, недоступен embedder).
+  failed
+}
+
+model RecommendationRequest {
+  id String @id @default(uuid()) @db.Uuid
+
+  // Catalogue связывает запрос с conversation только внутри своей БД.
+  conversationId String       @map("conversation_id") @db.Uuid
+  conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+
+  query String @db.Text
+  topK  Int    @default(1) @map("top_k")
+
+  status RecommendationRequestStatus @default(pending)
+
+  /**
+   * Поля оставлены для совместимости со схемой. В синхронном HTTP workflow
+   * всегда записывается одна попытка; embedder делает свои короткие HTTP retry.
+   */
+  attemptCount Int @default(1) @map("attempt_count")
+  maxAttempts   Int @default(3) @map("max_attempts")
+  nextRetryAt  DateTime? @map("next_retry_at") @db.Timestamptz(6)
+
+  retrievalVersion String? @map("retrieval_version") @db.VarChar(500)
+
+  /**
+   * Снимок кандидатов гибридного поиска PostgreSQL (pgvector + full-text).
+   */
+  candidatePayload Json? @map("candidate_payload") @db.JsonB
+
+  // Legacy field for historical requests; new searches write null.
+  rerankerVersion String? @map("reranker_version") @db.VarChar(500)
+  retrievalDurationMs Int? @map("retrieval_duration_ms")
+
+  /**
+   * Сохраняем проверенный итоговый список:
+   * benchmarkId, rank, hybrid retrieval score и sourceUpdatedAt.
+   * Отдельные Recommendation позже создадим для действий
+   * пользователя select/reject.
+   */
+  resultPayload Json? @map("result_payload") @db.JsonB
+
+  errorCode    String?  @map("error_code") @db.VarChar(120)
+  errorMessage String?  @map("error_message") @db.Text
+  retryable    Boolean?
+
+  completedAt DateTime? @map("completed_at") @db.Timestamptz(6)
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@index([conversationId, createdAt])
+  @@index([status, createdAt])
+  @@index([status, nextRetryAt])
+  @@map("recommendation_requests")
 }

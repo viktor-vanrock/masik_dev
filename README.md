@@ -356,8 +356,12 @@ SuperUser "admin" already exists, seed skipped
 Current MVP implementation uses:
 
 ```text
-JWT Access Token only
+JWT Access Token only, delivered via an HttpOnly cookie
 ```
+
+The token is never returned in the response body — it is only ever set as the
+`access_token` HttpOnly cookie by `POST /auth/login` / `POST /auth/register`. There is
+no Bearer token transport.
 
 Refresh token support is intentionally not active yet.
 
@@ -380,9 +384,11 @@ Response:
 
 ```json
 {
-  "access_token": "..."
+  "success": true
 }
 ```
+
+An HttpOnly `access_token` cookie is set on the response.
 
 ### 10.3 Register
 
@@ -403,17 +409,17 @@ Response:
 
 ```json
 {
-  "access_token": "..."
+  "success": true
 }
 ```
 
-### 10.4 Using access token
+An HttpOnly `access_token` cookie is set on the response.
 
-Protected endpoints require:
+### 10.4 Using the access token
 
-```http
-Authorization: Bearer <access_token>
-```
+Protected endpoints are authenticated via the `access_token` HttpOnly cookie — there is
+no `Authorization: Bearer` header to set. Swagger UI cannot exercise HttpOnly cookies
+interactively; use a real browser session or `curl --cookie`.
 
 ---
 
@@ -544,3 +550,6 @@ prisma.config.ts
 
 ---
 
+## External API metrics
+
+Vault-backed external endpoints for metric definitions, models and metric results are documented in [`docs/external-metrics-api.md`](docs/external-metrics-api.md).

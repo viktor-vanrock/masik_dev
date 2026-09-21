@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { InfiniteDataResponseType } from '@/common/types/infiniteDataResponse.type';
+import { BenchmarkSearchService } from '../search/benchmark-search.service';
 import { DictionaryRegistry } from './dictionary-registry';
 import { DictionaryItemType } from './dictionary.types';
 import { DictionaryListQueryDto } from './dto/dictionaryListQuery.dto';
@@ -8,7 +9,10 @@ import { DictionaryListQueryDto } from './dto/dictionaryListQuery.dto';
 export class SettingsService {
   private readonly logger = new Logger(SettingsService.name);
 
-  constructor(private readonly registry: DictionaryRegistry) {}
+  constructor(
+    private readonly registry: DictionaryRegistry,
+    private readonly benchmarkSearchService: BenchmarkSearchService
+  ) {}
 
   async list(
     category: string,
@@ -44,7 +48,26 @@ export class SettingsService {
     body: unknown
   ): Promise<DictionaryItemType> {
     this.logger.debug(`Update dictionary "${category}/${type}" id="${id}"`);
-    return this.registry.get(category, type).update(id, body);
+    const updated = await this.registry.get(category, type).update(id, body);
+
+    try {
+      const result = await this.benchmarkSearchService.reindexAll();
+      if (result.failed > 0) {
+        this.logger.error(
+          `Dictionary was updated, but ${result.failed} benchmark search ` +
+          'documents could not be reindexed'
+        );
+      }
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.logger.error(
+        'Dictionary was updated, but benchmark search reindex failed: ' +
+        `category="${category}", type="${type}", id="${id}", ` +
+        `error="${message}"`
+      );
+    }
+
+    return updated;
   }
 
   async softDelete(

@@ -14,7 +14,6 @@ import {
 const SessionStep = {
   AwaitInit: 'await_init',
   AwaitInitialText: 'await_initial_text',
-  AwaitYesNo: 'await_yes_no',
   AwaitDomain: 'await_domain',
   AwaitDifficulty: 'await_difficulty',
   AwaitDatasetSize: 'await_dataset_size',
@@ -114,7 +113,12 @@ export class AgentMockService implements IAgentService {
     history: HistoryEntry[],
     session: SessionState
   ): void {
-    const userAnswers = history.filter((h) => 'user' === h.role);
+    const userAnswers = history.filter(
+      (entry) =>
+        'user' === entry.role &&
+        MessageKind.recommendation_rejected !== entry.content.kind &&
+        MessageKind.recommendation_selected !== entry.content.kind
+    );
     const answerCount = userAnswers.length;
 
     switch (answerCount) {
@@ -124,40 +128,22 @@ export class AgentMockService implements IAgentService {
         break;
 
       case 1:
-        session.step = SessionStep.AwaitYesNo;
-        this.emit(conversationId, this.yesNoQuestion());
-        break;
-
-      case 2: {
-      // Блок для проверки yesNo
-        const yesNo = userAnswers[1];
-        const acceptedFirst =
-          'option' === yesNo.content.kind && '1' === yesNo.content.id;
-
-        if (acceptedFirst) {
-          session.step = SessionStep.Closed;
-          this.emit(conversationId, this.finalAccepted());
-          break;
-        }
-
-        // Если не acceptedFirst, переходим к следующему вопросу
         session.step = SessionStep.AwaitDomain;
         this.emit(conversationId, this.domainQuestion());
         break;
-      }
 
-      case 3:
+      case 2:
         session.step = SessionStep.AwaitDifficulty;
         this.emit(conversationId, this.difficultyQuestion());
         break;
 
-      case 4:
+      case 3:
         session.step = SessionStep.AwaitDatasetSize;
         this.emit(conversationId, this.datasetSizeQuestion());
         break;
 
       default:
-      // 5+ ответов или необработанный случай
+      // Четыре ответа полностью заполняют локальный mock-wizard.
         session.step = SessionStep.Closed;
         this.emit(conversationId, this.finalNarrowed());
         break;
@@ -178,22 +164,9 @@ export class AgentMockService implements IAgentService {
 
     switch (session.step) {
       case SessionStep.AwaitInitialText:
-        session.step = SessionStep.AwaitYesNo;
-        this.emit(conversationId, this.yesNoQuestion());
+        session.step = SessionStep.AwaitDomain;
+        this.emit(conversationId, this.domainQuestion());
         return;
-
-      case SessionStep.AwaitYesNo: {
-        const acceptedFirst =
-          'option' === data.content.kind && '1' === data.content.id;
-        if (acceptedFirst) {
-          session.step = SessionStep.Closed;
-          this.emit(conversationId, this.finalAccepted());
-        } else {
-          session.step = SessionStep.AwaitDomain;
-          this.emit(conversationId, this.domainQuestion());
-        }
-        return;
-      }
 
       case SessionStep.AwaitDomain:
         session.step = SessionStep.AwaitDifficulty;
@@ -229,23 +202,8 @@ export class AgentMockService implements IAgentService {
       isFinal: false,
       content: {
         kind: 'question',
-        label: 'Какой бенчмарк вы ищете? Опишите вашу задачу',
+        label: 'Опишите задачу для нового бенчмарка',
         options: null,
-      },
-    };
-  }
-
-  private yesNoQuestion(): AgentMessagePayload {
-    return {
-      type: AgentMessageType.Question,
-      isFinal: false,
-      content: {
-        kind: 'question',
-        label: 'Мы нашли подходящий бенчмарк: BENCH_001. Он вам подходит?',
-        options: [
-          { id: '1', label: 'Да, подходит' },
-          { id: '2', label: 'Нет, не подходит' },
-        ],
       },
     };
   }
@@ -298,27 +256,13 @@ export class AgentMockService implements IAgentService {
     };
   }
 
-  private finalAccepted(): AgentMessagePayload {
-    return {
-      type: AgentMessageType.Result,
-      isFinal: true,
-      content: {
-        kind: 'result',
-        label: 'Отлично! Вы выбрали бенчмарк BENCH_001',
-        benchmarkId: 'BENCH_001',
-        status: 'finished',
-      },
-    };
-  }
-
   private finalNarrowed(): AgentMessagePayload {
     return {
       type: AgentMessageType.Result,
       isFinal: true,
       content: {
         kind: 'result',
-        label: 'По вашим ответам подобран бенчмарк BENCH_002',
-        benchmarkId: 'BENCH_002',
+        label: 'Черновик нового бенчмарка сформирован (mock)',
         status: 'done',
       },
     };

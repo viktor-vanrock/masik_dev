@@ -2,7 +2,11 @@ import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { PaginationDto } from '@/common/dtos/paginationDto.dto';
 import { SortDirection } from '@/common/enums/sortDirection.enum';
 import { InfiniteDataResponseType } from '@/common/types/infiniteDataResponse.type';
-import { MetricDefinition, Prisma } from '@/generated/prisma/client';
+import {
+  MetricDefinition,
+  MetricResult,
+  Prisma,
+} from '@/generated/prisma/client';
 import { PrismaService } from '@/prisma/prisma.service';
 import { CreateMetricDefinitionDto } from '../dto/create-metric-definition.dto';
 import { CreateMetricResultDto } from '../dto/create-metric-result.dto';
@@ -338,7 +342,12 @@ export class MetricsRepository implements IMetricsRepository {
         metadata: (data.metadata ?? {}) as Prisma.InputJsonValue,
       },
       include: {
-        metric: true,
+        metric: {
+          include: {
+            priority: true,
+            direction: true,
+          },
+        },
         model: true,
         test: true,
       },
@@ -366,15 +375,100 @@ export class MetricsRepository implements IMetricsRepository {
     return result;
   }
 
-  async findMetricResultsByTestId(testId: string) {
-    return this.prisma.metricResult.findMany({
-      where: { testId },
-      orderBy: { obtainedAt: 'desc' },
-      include: {
-        metric: true,
-        model: true,
-      },
-    });
+  async findMetricResultsByTestId(
+    testId: string,
+    queryParams: PaginationDto
+  ): Promise<InfiniteDataResponseType<MetricResult>> {
+    const {
+      search,
+      page,
+      limit,
+      sortColumn,
+      sortDirection = SortDirection.Desc,
+    } = queryParams;
+
+    this.logger.debug(
+      `Fetching metric results: testId="${testId}", page=${page}, limit=${limit}, search="${search ?? ''}", sortColumn="${sortColumn ?? ''}", sortDirection="${sortDirection}"`
+    );
+
+    const where: Prisma.MetricResultWhereInput = {
+      testId,
+    };
+
+    if (search) {
+      where.OR = [
+        { modelId: { contains: search, mode: 'insensitive' } },
+        { rawValue: { contains: search, mode: 'insensitive' } },
+        { importSource: { contains: search, mode: 'insensitive' } },
+        { rawModelName: { contains: search, mode: 'insensitive' } },
+        { rawMetricName: { contains: search, mode: 'insensitive' } },
+        {
+          model: {
+            name: { contains: search, mode: 'insensitive' },
+          },
+        },
+        {
+          model: {
+            provider: { contains: search, mode: 'insensitive' },
+          },
+        },
+        {
+          metric: {
+            name: { contains: search, mode: 'insensitive' },
+          },
+        },
+        {
+          metric: {
+            displayName: { contains: search, mode: 'insensitive' },
+          },
+        },
+      ];
+    }
+
+    const allowedSortColumns = new Set([
+      'obtainedAt',
+      'createdAt',
+      'updatedAt',
+      'value',
+      'modelId',
+      'metricId',
+    ]);
+
+    const sort =
+      sortColumn && allowedSortColumns.has(sortColumn)
+        ? sortColumn
+        : 'obtainedAt';
+
+    const orderBy: Prisma.MetricResultOrderByWithRelationInput = {
+      [sort]: sortDirection.toLowerCase(),
+    };
+
+    const skip = (page - 1) * limit;
+
+    const [data, total] = await this.prisma.$transaction([
+      this.prisma.metricResult.findMany({
+        where,
+        orderBy,
+        skip,
+        take: limit,
+        include: {
+          metric: {
+            include: {
+              priority: true,
+              direction: true,
+            },
+          },
+          model: true,
+        },
+      }),
+      this.prisma.metricResult.count({ where }),
+    ]);
+
+    this.logger.debug(
+      `Fetched metric results: testId="${testId}", returned=${data.length}, total=${total}`
+    );
+
+    return { data, total };
   }
 
   private toPrismaWriteInput(

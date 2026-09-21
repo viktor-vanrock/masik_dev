@@ -6,20 +6,28 @@ import {
   OnModuleInit,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import WebSocket, { RawData } from 'ws';
+import WebSocket, { type RawData } from 'ws';
 import { AgentMessageType } from '@/common/enums/agentMessageType.enum';
-import { AgentEnvType } from '@/configs/types';
-import { AgentMessagePayload, AgentOutgoingPayload } from '../types';
-import {
+import type {
+  AgentInitPayload,
+  AgentMessagePayload,
+  AgentOutgoingPayload,
+} from '../types';
+import type {
   AgentMessageCallback,
   IAgentService,
 } from './agent.service.interface';
+import type { AgentEnvType } from '@/configs/types';
 
 export type SessionState = {
   ws: Nullable<WebSocket>;
   emitter: EventEmitter;
   /** буфер сообщений, отправленных до открытия соединения */
   pending: AgentOutgoingPayload[];
+  /** Последний init нужен для восстановления контекста на новом WS. */
+  lastInit: AgentInitPayload | null;
+  /** Отличает первое открытие сокета от сетевого reconnect. */
+  openedOnce: boolean;
   /** счётчик неудачных попыток подключения */
   reconnectAttempt: number;
   /** таймер на следующую попытку reconnect */
@@ -44,7 +52,7 @@ implements IAgentService, OnModuleInit, OnModuleDestroy {
   onModuleInit(): void {
     this.agentConfig = this.configService.getOrThrow<AgentEnvType>('agent');
 
-    if (!this.agentConfig.wsUrl) {
+    if ('ws' === this.agentConfig.mode && !this.agentConfig.wsUrl) {
       this.logger.warn(
         'THIRD_PARTY_WS_URL is not set — AgentWsService will fail on connect()'
       );
@@ -75,6 +83,8 @@ implements IAgentService, OnModuleInit, OnModuleDestroy {
       ws: null,
       emitter: new EventEmitter(),
       pending: [],
+      lastInit: null,
+      openedOnce: false,
       reconnectAttempt: 0,
       reconnectTimer: null,
       heartbeatInterval: null,
@@ -109,7 +119,12 @@ implements IAgentService, OnModuleInit, OnModuleDestroy {
       return;
     }
 
+    if ('init' === data.type) {
+      session.lastInit = { ...data, history: [...data.history] };
+    }
+
     if (session.ws && session.ws.readyState === WebSocket.OPEN) {
+      this.rememberUserMessage(session, data);
       this.rawSend(session.ws, data, conversationId);
       return;
     }
@@ -205,9 +220,22 @@ implements IAgentService, OnModuleInit, OnModuleDestroy {
     this.logger.log(`WS open: conversationId="${conversationId}"`);
     session.reconnectAttempt = 0;
 
+    const isReconnect = session.openedOnce;
+    session.openedOnce = true;
+
+    // Новое физическое соединение не знает состояния старого. Сначала
+    // восстанавливаем init/history, затем отправляем накопленные user messages.
+    const hasPendingInit = session.pending.some(
+      (payload) => 'init' === payload.type
+    );
+    if (isReconnect && session.lastInit && !hasPendingInit) {
+      this.rawSend(session.ws, session.lastInit, conversationId);
+    }
+
     // flush буфер
     const drained = session.pending.splice(0, session.pending.length);
     for (const payload of drained) {
+      this.rememberUserMessage(session, payload);
       this.rawSend(session.ws, payload, conversationId);
     }
 
@@ -241,6 +269,10 @@ implements IAgentService, OnModuleInit, OnModuleDestroy {
       return;
     }
 
+    if (session.lastInit && (parsed.type === AgentMessageType.Question || parsed.type === AgentMessageType.Result)) {
+      session.lastInit = { ...session.lastInit,
+        history: [...session.lastInit.history, { role: 'agent', content: parsed.content }] };
+    }
     session.emitter.emit('message', parsed);
   }
 
@@ -375,11 +407,23 @@ implements IAgentService, OnModuleInit, OnModuleDestroy {
   private isAgentMessagePayload(value: unknown): value is AgentMessagePayload {
     if (!value || typeof value !== 'object') return false;
     const obj = value as { type?: unknown; content?: unknown; isFinal?: unknown };
-    if (obj.type !== AgentMessageType.Question && obj.type !== AgentMessageType.Result) return false;
     if (typeof obj.isFinal !== 'boolean') return false;
     if (!obj.content || typeof obj.content !== 'object') return false;
-    const content = obj.content as { kind?: unknown };
-    return 'question' === content.kind || 'result' === content.kind;
+    const content = obj.content as { kind?: unknown; label?: unknown; message?: unknown; status?: unknown };
+    if (obj.type === AgentMessageType.Error) {
+      return obj.isFinal && 'string' === typeof content.message;
+    }
+    if (typeof content.label !== 'string' || !content.label.trim()) return false;
+    return (obj.type === AgentMessageType.Question && 'question' === content.kind) ||
+      (obj.type === AgentMessageType.Result && 'result' === content.kind &&
+       ('done' === content.status || 'finished' === content.status));
+  }
+
+  private rememberUserMessage(session: SessionState, payload: AgentOutgoingPayload): void {
+    if ('message' === payload.type && session.lastInit) {
+      session.lastInit = { ...session.lastInit,
+        history: [...session.lastInit.history, { role: 'user', content: payload.content }] };
+    }
   }
 
   private errorMessage(error: unknown): string {

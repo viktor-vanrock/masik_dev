@@ -13,8 +13,10 @@ import {
   ApiSecurity,
   ApiTags,
 } from '@nestjs/swagger';
+import { CsrfExempt } from '@/common/decorators/csrf-exempt.decorator';
 import { Public } from '@/common/decorators/public.decorator';
 import { ExternalApiScopes } from '../api-keys/decorators/external-api-scopes.decorator';
+import { EXTERNAL_API_KEY_SCOPE } from '../api-keys/external-api-key.constants';
 import { ExternalApiKeyGuard } from '../api-keys/guards/external-api-key.guard';
 import { ExternalBenchmarkTestListResponseDto, ExternalBenchmarkTestDto } from './dto/externalBenchmarkTestResponseDto.dto';
 import { ExternalBenchmarkTestSearchDto } from './dto/externalBenchmarkTestSearchDto.dto';
@@ -29,7 +31,7 @@ import { ExternalBenchmarkTestsService } from './external-benchmark-tests.servic
   required: true,
 })
 @Public()
-@ExternalApiScopes('benchmark-tests:read')
+@ExternalApiScopes(EXTERNAL_API_KEY_SCOPE.BENCHMARK_TESTS_READ)
 @UseGuards(ExternalApiKeyGuard)
 @Controller('external/v1/benchmark-tests')
 export class ExternalBenchmarkTestsController {
@@ -38,6 +40,7 @@ export class ExternalBenchmarkTestsController {
   ) {}
 
   @Post('search')
+  @CsrfExempt()
   @ApiOperation({
     summary: 'Search benchmark tests for external services',
     description:
