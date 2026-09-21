@@ -16,14 +16,13 @@ export const GIGACHAT_SEARCH_CONFIG = {
 } as const;
 
 export default registerAs('embedding', (): EmbeddingEnvType => {
-  const baseUrl = (process.env.GIGACHAT_BASE_URL?.trim() ||
-    'https://gigachat.devices.sberbank.ru/api/v1').replace(/\/$/, '');
+  const baseUrl = (process.env.GIGACHAT_BASE_URL?.trim() ?? '').replace(/\/$/, '');
   return {
     ...GIGACHAT_SEARCH_CONFIG,
-    url: `${baseUrl}/embeddings`,
+    url: baseUrl ? `${baseUrl}/embeddings` : '',
     baseUrl,
     credentials: process.env.GIGACHAT_CREDENTIALS?.trim() ?? '',
-    authUrl: process.env.GIGACHAT_AUTH_URL?.trim() || 'https://ngw.devices.sberbank.ru:9443/api/v2/oauth',
+    authUrl: process.env.GIGACHAT_AUTH_URL?.trim() ?? '',
     scope: process.env.GIGACHAT_SCOPE?.trim() || 'GIGACHAT_API_CORP',
   };
 });

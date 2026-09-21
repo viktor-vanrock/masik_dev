@@ -240,6 +240,9 @@ export class EmbeddingService {
   }
 
   private async getAccessToken(): Promise<string> {
+    if (!this.config.url || !this.config.authUrl) {
+      throw new Error('GIGACHAT_BASE_URL and GIGACHAT_AUTH_URL are required for embeddings');
+    }
     if (this.token && this.token.expiresAt > Date.now() + 60_000) {
       return this.token.value;
     }

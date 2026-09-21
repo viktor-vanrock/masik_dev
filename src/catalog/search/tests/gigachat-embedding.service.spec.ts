@@ -23,6 +23,12 @@ const service = (overrides: Partial<EmbeddingEnvType> = {}) => new EmbeddingServ
 describe('GigaChat embeddings', () => {
   afterEach(() => jest.restoreAllMocks());
 
+  it.each(['url', 'authUrl'] as const)('does not contact a default host when %s is missing', async (name) => {
+    const http = jest.spyOn(globalThis, 'fetch');
+    await expect(service({ [name]: '' }).embedQuery('query')).rejects.toThrow('GIGACHAT_BASE_URL');
+    expect(http).not.toHaveBeenCalled();
+  });
+
   it('shares one OAuth request, caches the token and sends plain query/document text', async () => {
     const http = jest.spyOn(globalThis, 'fetch')
       .mockResolvedValueOnce(token())
