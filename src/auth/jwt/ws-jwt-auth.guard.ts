@@ -7,20 +7,19 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { WsException } from '@nestjs/websockets';
+import { parse as parseCookie } from 'cookie';
 import { Socket } from 'socket.io';
+import { AUTH_COOKIE_NAME } from '@/auth/cookie/authCookie';
 import { RequestUser } from '@/common/types/request.type';
 import { JwtPayload } from '../types';
 
 /**
  * Guard для WebSocket-гейтвеев.
  *
- * `JwtAuthGuard` из `@nestjs/passport` рассчитан на HTTP-контекст и читает
- * `Authorization` из `request.headers`. У Socket.io тот же токен лежит в
- * `client.handshake.auth.token` или `client.handshake.headers.authorization`,
- * поэтому нужен отдельный guard.
+ * Первичная аутентификация происходит в `ConversationsGateway.handleConnection`
  *
- * Кладёт распаршенного юзера в `client.data.user`, чтобы потом доставать
- * через декоратор `@WsCurrentUser()` или `client.data.user` напрямую.
+ * Токен читается только из HttpOnly cookie в `client.handshake.headers.cookie` — Bearer
+ * через `auth.token`/`headers.authorization`/`query.token` больше не поддерживается.
  */
 @Injectable()
 export class WsJwtAuthGuard implements CanActivate {
@@ -38,51 +37,46 @@ export class WsJwtAuthGuard implements CanActivate {
       return true;
     }
 
-    const token = this.extractToken(client);
-    if (!token) {
-      this.logger.warn(`WS auth failed: no token (socket=${client.id})`);
-      throw new WsException('Unauthorized: missing access token');
+    const user = this.authenticate(client);
+    if (!user) {
+      throw new WsException('Unauthorized: missing or invalid access token');
     }
-
-    let payload: JwtPayload;
-    try {
-      payload = this.jwtService.verify<JwtPayload>(token, {
-        secret: this.configService.getOrThrow<string>('jwtAccessSecret'),
-      });
-    } catch (error) {
-      const message =
-        error instanceof Error ? error.message : String(error);
-      this.logger.warn(`WS auth failed: ${message} (socket=${client.id})`);
-      throw new WsException('Unauthorized: invalid access token');
-    }
-
-    const user: RequestUser = {
-      id: payload.sub,
-      username: payload.username,
-      role: payload.role,
-    };
 
     client.data = { ...client.data, user };
 
     return true;
   }
 
+  authenticate(client: Socket): Nullable<RequestUser> {
+    const token = this.extractToken(client);
+    if (!token) {
+      this.logger.warn(`WS auth failed: missing access token (socket=${client.id})`);
+      return null;
+    }
+
+    try {
+      const payload = this.jwtService.verify<JwtPayload>(token, {
+        secret: this.configService.getOrThrow<string>('jwtAccessSecret'),
+      });
+
+      return {
+        id: payload.sub,
+        username: payload.username,
+        role: payload.role,
+      };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.logger.warn(`WS auth failed: invalid access token: ${message} (socket=${client.id})`);
+      return null;
+    }
+  }
+
   private extractToken(client: Socket): Nullable<string> {
-    const authToken = client.handshake.auth?.token;
-    if ('string' === typeof authToken && authToken.length > 0) {
-      return authToken.replace(/^Bearer\s+/i, '');
+    const raw = client.handshake.headers.cookie;
+    if (!raw) {
+      return null;
     }
 
-    const header = client.handshake.headers.authorization;
-    if ('string' === typeof header && header.length > 0) {
-      return header.replace(/^Bearer\s+/i, '');
-    }
-
-    const queryToken = client.handshake.query?.token;
-    if ('string' === typeof queryToken && queryToken.length > 0) {
-      return queryToken;
-    }
-
-    return null;
+    return parseCookie(raw)[AUTH_COOKIE_NAME] ?? null;
   }
 }

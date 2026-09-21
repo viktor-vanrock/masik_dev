@@ -252,6 +252,7 @@ model Benchmark {
 
   metricResults    MetricResult[]
   metricUploadRows MetricUploadRow[]
+  analyticsEvents  AnalyticsEvent[]
 
   @@unique([name])
   @@unique([nameEn])
@@ -356,6 +357,7 @@ model BenchmarkTest {
   metrics          BenchmarkTestMetric[]
   metricResults    MetricResult[]
   metricUploadRows MetricUploadRow[]
+  analyticsEvents  AnalyticsEvent[]
   examples         BenchmarkExample[]
   references       BenchmarkReference[]
   links            BenchmarkLink[]
@@ -610,4 +612,34 @@ model BenchmarkLink {
   @@index([testId])
   @@index([type])
   @@map("benchmark_links")
+}
+
+/**
+ * Материализованный текст карточки и его embedding для semantic retrieval.
+ *
+ * Поле embedding обрабатывается raw SQL: Prisma пока не предоставляет
+ * типизированные vector operators pgvector.
+ */
+model BenchmarkSearchDocument {
+  benchmarkTestId String @id @map("benchmark_test_id") @db.VarChar(160)
+
+  documentText String @map("document_text") @db.Text
+  contentHash  String @map("content_hash") @db.VarChar(64)
+
+  searchRu Unsupported("tsvector") @default(dbgenerated()) @map("search_ru")
+  searchEn Unsupported("tsvector") @default(dbgenerated()) @map("search_en")
+  embedding           Unsupported("vector")
+  embeddingSpecId     String @map("embedding_spec_id") @db.VarChar(255)
+  embeddingDimensions Int    @map("embedding_dimensions")
+
+  sourceUpdatedAt DateTime @map("source_updated_at") @db.Timestamptz(6)
+  embeddedAt      DateTime @default(now()) @map("embedded_at") @db.Timestamptz(6)
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@index([embeddingSpecId, embeddingDimensions])
+  @@index([sourceUpdatedAt])
+  @@index([searchRu], type: Gin, map: "benchmark_search_documents_search_ru_idx")
+  @@index([searchEn], type: Gin, map: "benchmark_search_documents_search_en_idx")
+  @@map("benchmark_search_documents")
 }

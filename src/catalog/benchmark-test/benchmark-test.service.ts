@@ -1,6 +1,7 @@
 import { ConflictException, Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InfiniteDataResponseType } from '@/common/types/infiniteDataResponse.type';
 import { Prisma } from '@/generated/prisma/client';
+import { BenchmarkSearchService } from '../search/benchmark-search.service';
 import { BenchmarkTestMapper } from './benchmark-test.mapper';
 import { BenchmarkTestQueryDto } from './dto/benchmarkTestQuery.dto';
 import { CreateBenchmarkTestDto, CreateSubDatasetDto } from './dto/createBenchmarkTest.dto';
@@ -15,7 +16,8 @@ export class BenchmarkTestService {
   constructor(
     @Inject(IBenchmarkTestRepository)
     private readonly benchmarkTestRepository: IBenchmarkTestRepository,
-    private readonly benchmarkTestMapper: BenchmarkTestMapper
+    private readonly benchmarkTestMapper: BenchmarkTestMapper,
+    private readonly benchmarkSearchService: BenchmarkSearchService
   ) {}
 
   async findAllBenchmark(
@@ -66,6 +68,7 @@ export class BenchmarkTestService {
     try {
       const normalized = this.normalizeCreate(dto);
       const benchmark = await this.benchmarkTestRepository.createBenchmark(normalized);
+      await this.syncSearchDocument(benchmark.id);
       this.logger.log(`Benchmark created successfully: id="${benchmark.id}"`);
       return this.benchmarkTestMapper.toDto(benchmark);
     } catch (err) {
@@ -91,6 +94,7 @@ export class BenchmarkTestService {
     try {
       const normalized = this.normalizeUpdate(dto);
       const benchmark = await this.benchmarkTestRepository.updateBenchmarkById(id, normalized);
+      await this.syncSearchDocument(benchmark.id);
       this.logger.log(`Benchmark updated successfully: id="${benchmark.id}"`);
       return this.benchmarkTestMapper.toDto(benchmark);
     } catch (err) {
@@ -119,6 +123,7 @@ export class BenchmarkTestService {
     }
 
     const restored = await this.benchmarkTestRepository.restoreBenchmarkById(id);
+    await this.syncSearchDocument(restored.id);
     this.logger.log(`Benchmark test restored successfully: id="${id}"`);
     return this.benchmarkTestMapper.toDto(restored);
   }
@@ -134,6 +139,7 @@ export class BenchmarkTestService {
     }
 
     await this.benchmarkTestRepository.softDeleteBenchmarkById(id);
+    await this.benchmarkSearchService.removeBenchmark(id);
 
     this.logger.log(`Benchmark deleted successfully: id="${id}"`);
   }
@@ -183,5 +189,17 @@ export class BenchmarkTestService {
   private unique(ids: string[] | undefined): string[] | undefined {
     if (ids === undefined) return undefined;
     return [...new Set(ids)];
+  }
+
+  private async syncSearchDocument(id: string): Promise<void> {
+    try {
+      await this.benchmarkSearchService.indexBenchmark(id);
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.logger.error(
+        'Benchmark was saved, but its search document could not be indexed: ' +
+        `id="${id}", error="${message}"`
+      );
+    }
   }
 }

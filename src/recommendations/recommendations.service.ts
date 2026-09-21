@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Inject,
   Injectable,
   Logger,
@@ -58,6 +59,17 @@ export class RecommendationsService {
     return recommendation;
   }
 
+  async findByIdForUser(
+    id: string,
+    userId: string
+  ): Promise<Recommendation> {
+    const recommendation = await this.repository.findByIdForUser(id, userId);
+    if (!recommendation) {
+      throw new NotFoundException(`Recommendation "${id}" was not found`);
+    }
+    return recommendation;
+  }
+
   async updateStatus(
     params: UpdateRecommendationStatusParams
   ): Promise<Recommendation> {
@@ -65,6 +77,11 @@ export class RecommendationsService {
     if (!recommendation) {
       throw new NotFoundException(
         `Recommendation "${params.id}" was not found`
+      );
+    }
+    if ('pending' !== recommendation.status) {
+      throw new BadRequestException(
+        `Recommendation "${params.id}" is already ${recommendation.status}`
       );
     }
 

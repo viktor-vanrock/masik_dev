@@ -64,7 +64,7 @@ export class AuthService {
     };
   }
 
-  async register(dto: CreateUserDto) {
+  async register(dto: CreateUserDto): Promise<string> {
     this.logger.debug(
       `Registering new user username="${dto.username}"`
     );
@@ -78,7 +78,7 @@ export class AuthService {
     });
   }
 
-  async login(user: RequestUser) {
+  async login(user: RequestUser): Promise<string> {
     this.logger.debug(
       `Generating access token for user id="${user.id}"`
     );
@@ -95,9 +95,7 @@ export class AuthService {
       `Access token issued for user id="${user.id}"`
     );
 
-    return {
-      access_token: accessToken,
-    };
+    return accessToken;
   }
 
   private generatePayload(user: RequestUser): JwtPayload {

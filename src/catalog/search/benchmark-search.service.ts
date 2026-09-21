@@ -1,0 +1,172 @@
+import { createHash } from 'node:crypto';
+import { Injectable, Logger } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { EmbeddingEnvType } from '@/configs/types';
+import { BenchmarkValidationStatus } from '@/generated/prisma/enums';
+import { BenchmarkSearchDocumentBuilder } from './benchmark-search-document.builder';
+import { BenchmarkSearchRepository } from './benchmark-search.repository';
+import { EmbeddingService } from './embedding.service';
+import {
+  BenchmarkRetrievalResult,
+  BenchmarkSearchSource,
+} from './types';
+
+@Injectable()
+export class BenchmarkSearchService {
+  private readonly logger = new Logger(BenchmarkSearchService.name);
+  private readonly config: EmbeddingEnvType;
+
+  constructor(
+    private readonly repository: BenchmarkSearchRepository,
+    private readonly documentBuilder: BenchmarkSearchDocumentBuilder,
+    private readonly embeddings: EmbeddingService,
+    configService: ConfigService
+  ) {
+    this.config = configService.getOrThrow<EmbeddingEnvType>('embedding');
+  }
+
+  async retrieve(query: string): Promise<BenchmarkRetrievalResult> {
+    const normalizedQuery = query.trim();
+    if (!normalizedQuery) throw new Error('Retrieval query must not be empty');
+
+    const startedAt = Date.now();
+    const embedding = await this.embeddings.embedQuery(normalizedQuery);
+    const rows = await this.repository.search({
+      query: normalizedQuery,
+      embedding: embedding.values,
+      embeddingSpecId: this.embeddings.specId,
+      limit: this.config.retrievalCandidateLimit,
+    });
+
+    return {
+      candidates: rows.map((row) => ({
+        benchmarkId: row.benchmarkId,
+        document: row.document,
+        score: Number(row.score),
+        sourceUpdatedAt: row.sourceUpdatedAt.toISOString(),
+      })),
+      retrievalVersion:
+        `${this.embeddings.specId}:dim-${embedding.dimensions}:pgvector-fts-ru-en-rrf60-v1`,
+      durationMs: Date.now() - startedAt,
+    };
+  }
+
+  async indexBenchmark(benchmarkTestId: string): Promise<'indexed' | 'removed'> {
+    const source = await this.repository.findSource(benchmarkTestId);
+
+    if (!this.isSearchable(source)) {
+      await this.repository.deleteDocument(benchmarkTestId);
+      return 'removed';
+    }
+
+    const document = this.buildDocument(source);
+    const embedding = await this.embeddings.embedDocument(document);
+
+    await this.repository.upsertDocument({
+      benchmarkTestId: source.id,
+      documentText: document,
+      contentHash: this.hash(document),
+      embedding: embedding.values,
+      embeddingSpecId: this.embeddings.specId,
+      sourceUpdatedAt: source.updatedAt,
+    });
+
+    this.logger.log(`Benchmark search document indexed: id="${source.id}"`);
+    return 'indexed';
+  }
+
+  async reindexSuite(benchmarkId: string): Promise<number> {
+    const ids = await this.repository.findSearchableIdsBySuite(benchmarkId);
+    await this.repository.deleteDocumentsBySuite(benchmarkId);
+    await this.indexIds(ids);
+    return ids.length;
+  }
+
+  async reindexAll(): Promise<{ indexed: number; failed: number }> {
+    const ids = await this.repository.findSearchableIds();
+    await this.repository.invalidateAllDocuments();
+    await this.repository.deleteDocumentsOutsideSpec(this.embeddings.specId);
+
+    return this.reindexIds(ids);
+  }
+
+  async syncIndex(): Promise<{ indexed: number; failed: number }> {
+    const ids = await this.repository.findOutOfSyncIds(this.embeddings.specId, this.config.dimensions);
+    return this.reindexIds(ids);
+  }
+
+  private async reindexIds(ids: readonly string[]): Promise<{ indexed: number; failed: number }> {
+
+    let indexed = 0;
+    let failed = 0;
+
+    for (let offset = 0; offset < ids.length; offset += this.embeddings.batchSize) {
+      const batch = ids.slice(offset, offset + this.embeddings.batchSize);
+      try {
+        await this.indexIds(batch);
+        indexed += batch.length;
+      } catch (error: unknown) {
+        failed += batch.length;
+        const message = error instanceof Error ? error.message : String(error);
+        this.logger.error(
+          `Benchmark search reindex batch failed: offset=${offset}, ` +
+          `count=${batch.length}, error="${message}"`
+        );
+      }
+    }
+
+    return { indexed, failed };
+  }
+
+  async removeBenchmark(benchmarkTestId: string): Promise<void> {
+    await this.repository.deleteDocument(benchmarkTestId);
+  }
+
+  private async indexIds(ids: readonly string[]): Promise<void> {
+    if (0 === ids.length) return;
+
+    const sources = (await this.repository.findSources(ids))
+      .filter((source): source is BenchmarkSearchSource => this.isSearchable(source));
+    const documents = sources.map((source) => this.buildDocument(source));
+    const embeddings = await this.embeddings.embedDocuments(documents);
+
+    if (embeddings.length !== sources.length) {
+      throw new Error('Embedding batch result length does not match source length');
+    }
+
+    for (const [index, source] of sources.entries()) {
+      const embedding = embeddings[index];
+      const document = documents[index];
+      if (!embedding || !document) throw new Error('Embedding batch is incomplete');
+
+      await this.repository.upsertDocument({
+        benchmarkTestId: source.id,
+        documentText: document,
+        contentHash: this.hash(document),
+        embedding: embedding.values,
+        embeddingSpecId: this.embeddings.specId,
+        sourceUpdatedAt: source.updatedAt,
+      });
+    }
+  }
+
+  private isSearchable(
+    source: BenchmarkSearchSource | null
+  ): source is BenchmarkSearchSource {
+    return Boolean(
+      source &&
+      !source.deletedAt &&
+      !source.benchmark.deletedAt &&
+      (BenchmarkValidationStatus.published === source.validationStatus ||
+        BenchmarkValidationStatus.validation === source.validationStatus)
+    );
+  }
+
+  private buildDocument(source: BenchmarkSearchSource): string {
+    return this.documentBuilder.build(source).trim();
+  }
+
+  private hash(value: string): string {
+    return createHash('sha256').update(value).digest('hex');
+  }
+}

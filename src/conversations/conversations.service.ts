@@ -11,14 +11,15 @@ import { AgentMessageType } from '@/common/enums/agentMessageType.enum';
 import { InfiniteDataResponseType } from '@/common/types/infiniteDataResponse.type';
 import {
   Conversation,
+  ConversationIntent,
   ConversationStatus,
   Message,
   MessageKind,
   MessageRole,
-  RecommendationStatus,
+  RecommendationRequest,
 } from '@/generated/prisma/client';
 import { HypothesesService } from '@/hypotheses/hypotheses.service';
-import { RecommendationsService } from '@/recommendations/recommendations.service';
+import { RecommendationRequestsService } from '@/recommendations/recommendation-requests.service';
 import { IAgentService } from './agent/agent.service.interface';
 import { IConversationsRepository } from './repository/conversations.repository.interface';
 import {
@@ -31,7 +32,9 @@ import {
   ConversationWithMessages,
   HistoryEntry,
   HypothesesGeneratedHandler,
+  RequestRecommendationsParams,
   SendUserMessageParams,
+  StartBenchmarkCreationParams,
   StartChatParams,
   UserMessageContent,
 } from './types';
@@ -56,9 +59,64 @@ export class ConversationsService implements OnModuleDestroy {
     private readonly repository: IConversationsRepository,
     @Inject(IAgentService)
     private readonly agent: IAgentService,
-    private readonly recommendationsService: RecommendationsService,
+    private readonly recommendationRequestsService: RecommendationRequestsService,
     private readonly hypothesesService: HypothesesService
   ) {}
+
+  async requestRecommendations(
+    params: RequestRecommendationsParams
+  ): Promise<RecommendationRequest> {
+    const conversation = await this.repository.findById(params.conversationId);
+
+    if (!conversation || conversation.userId !== params.userId) {
+      throw new NotFoundException(
+        `Conversation "${params.conversationId}" was not found`
+      );
+    }
+
+    if (ConversationStatus.active !== conversation.status) {
+      throw new BadRequestException(
+        `Conversation "${params.conversationId}" ` +
+        'cannot request recommendations in ' +
+        `"${conversation.status}" status`
+      );
+    }
+
+    if (ConversationIntent.create_new === conversation.intent) {
+      throw new BadRequestException(
+        `Conversation "${params.conversationId}" ` +
+        'has already started benchmark creation'
+      );
+    }
+
+    if (ConversationIntent.find_existing !== conversation.intent) {
+      /**
+       * Фиксируем назначение workflow.
+       *
+     * Если обращение к моделям затем завершится ошибкой,
+       * пользователь сможет безопасно повторить поиск.
+       */
+      await this.repository.updateIntent(
+        params.conversationId,
+        ConversationIntent.find_existing
+      );
+    }
+
+    /**
+     * topK не принимаем от браузера.
+     * RecommendationRequestsService применит серверный default = 1.
+     *
+     * Сначала фиксируем pending-запрос, затем gateway подтверждает его браузеру.
+     */
+    return this.recommendationRequestsService.createPending({
+      conversationId: params.conversationId,
+      query: params.query,
+    });
+  }
+
+  executeRecommendationRequest(request: RecommendationRequest) {
+    return this.recommendationRequestsService.execute(request);
+  }
 
   async findAll(
     queryParams: PaginationDto
@@ -85,9 +143,8 @@ export class ConversationsService implements OnModuleDestroy {
   }
 
   /**
-   * Создаёт или восстанавливает чат, открывает сессию к моку и шлёт init.
-   * Возвращает conversationId.
-   * agent_message приходят асинхронно через onAgent.
+   * Создаёт/восстанавливает контейнер workflow. Interviewer подключается
+   * только если conversation уже находится в режиме create_new.
    */
   async startChat(params: StartChatParams): Promise<string> {
     let conversation: Conversation | null = null;
@@ -99,42 +156,25 @@ export class ConversationsService implements OnModuleDestroy {
           `Conversation "${params.conversationId}" was not found`
         );
       }
+      if (conversation.userId !== params.userId) {
+        throw new NotFoundException(
+          `Conversation "${params.conversationId}" was not found`
+        );
+      }
     } else {
       conversation = await this.repository.createConversation(params.userId);
     }
 
     const conversationId = conversation.id;
 
-    // Для завершённых чатов и чатов в ожидании выбора не переигрываем историю агенту —
-    // это приводит к дублированию result-сообщений в БД при повторном start_chat.
-    // Фронт гидрирует состояние через GET /conversations/:id.
     if (
       conversation.status === ConversationStatus.awaiting_choice ||
-      conversation.status === ConversationStatus.completed
+      conversation.status === ConversationStatus.completed ||
+      ConversationIntent.create_new !== conversation.intent
     ) {
       return conversationId;
     }
 
-    // Для resume существующего чата загружаем сообщения один раз:
-    // если последнее сообщение от агента — агент уже ответил, ждёт юзера.
-    // Пересылать init не нужно: агент просто продублирует вопрос в БД.
-    if (params.conversationId) {
-      const existing = await this.repository.findByIdWithMessages(conversationId);
-      const messages = existing?.messages ?? [];
-      const lastMessage = messages.at(-1);
-
-      this.openSession(conversationId, params.onAgent, params.onHypotheses);
-
-      if (lastMessage?.role === MessageRole.agent) {
-        return conversationId;
-      }
-
-      const history = await this.buildHistory(conversationId, messages);
-      this.agent.send(conversationId, { type: 'init', intent: conversation.intent, history });
-      return conversationId;
-    }
-
-    // Новый чат — история пустая, просто открываем сессию и шлём init.
     this.openSession(conversationId, params.onAgent, params.onHypotheses);
 
     const history = await this.buildHistory(conversationId);
@@ -156,38 +196,35 @@ export class ConversationsService implements OnModuleDestroy {
    */
   async sendUserMessage(params: SendUserMessageParams): Promise<void> {
     const conversation = await this.repository.findById(params.conversationId);
-    if (!conversation) {
+    if (!conversation || conversation.userId !== params.userId) {
       throw new NotFoundException(
         `Conversation "${params.conversationId}" was not found`
       );
     }
 
     if (
-      conversation.status !== ConversationStatus.active &&
-      conversation.status !== ConversationStatus.awaiting_choice
+      conversation.status !== ConversationStatus.active
     ) {
       throw new BadRequestException(
         `Conversation "${params.conversationId}" cannot accept messages in "${conversation.status}" status`
       );
     }
 
+    if (ConversationIntent.create_new !== conversation.intent) {
+      throw new BadRequestException(
+        `Conversation "${params.conversationId}" has not started benchmark creation`
+      );
+    }
+
     if (!this.activeSessions.has(params.conversationId)) {
       this.openSession(params.conversationId, params.onAgent, params.onHypotheses);
 
-      // Для recommendation_selected/rejected не пересылаем историю агенту:
-      // он их игнорирует, но init спровоцирует повторный result → дубль на фронте.
-      const shouldReplayHistory =
-        params.kind !== MessageKind.recommendation_selected &&
-        params.kind !== MessageKind.recommendation_rejected;
-
-      if (shouldReplayHistory) {
-        const history = await this.buildHistory(params.conversationId);
-        this.agent.send(params.conversationId, {
-          type: 'init',
-          intent: conversation.intent,
-          history,
-        });
-      }
+      const history = await this.buildHistory(params.conversationId);
+      this.agent.send(params.conversationId, {
+        type: 'init',
+        intent: conversation.intent,
+        history,
+      });
     }
 
     let content: UserMessageContent;
@@ -254,9 +291,14 @@ export class ConversationsService implements OnModuleDestroy {
    * Шлём агенту всю историю как init — он ответит payload'ом с type: 'hypotheses',
    * handleAgentMessage сам сохранит новую попытку (attemptNumber инкрементируется).
    */
-  async regenerateHypotheses(params: Pick<SendUserMessageParams, 'conversationId' | 'onAgent' | 'onHypotheses'>): Promise<void> {
+  async regenerateHypotheses(
+    params: Pick<
+      SendUserMessageParams,
+      'userId' | 'conversationId' | 'onAgent' | 'onHypotheses'
+    >
+  ): Promise<void> {
     const conversation = await this.repository.findById(params.conversationId);
-    if (!conversation) {
+    if (!conversation || conversation.userId !== params.userId) {
       throw new NotFoundException(
         `Conversation "${params.conversationId}" was not found`
       );
@@ -285,10 +327,71 @@ export class ConversationsService implements OnModuleDestroy {
     this.agent.send(params.conversationId, initPayload);
   }
 
-  /** Завершает чат после того как юзер выбрал или отклонил рекомендацию. */
-  async completeConversation(conversationId: string): Promise<void> {
+  async acceptRecommendation(
+    conversationId: string,
+    benchmarkId: string
+  ): Promise<void> {
+    await this.repository.createMessage({
+      conversationId,
+      role: MessageRole.user,
+      kind: MessageKind.recommendation_selected,
+      content: benchmarkId,
+      options: null,
+    });
     await this.repository.updateStatus(conversationId, ConversationStatus.completed);
     this.closeSession(conversationId);
+  }
+
+  async startBenchmarkCreation(
+    params: StartBenchmarkCreationParams
+  ): Promise<void> {
+    const conversation = await this.repository.findById(params.conversationId);
+    if (!conversation || conversation.userId !== params.userId) {
+      throw new NotFoundException(
+        `Conversation "${params.conversationId}" was not found`
+      );
+    }
+    if (ConversationStatus.completed === conversation.status) {
+      throw new BadRequestException(
+        `Conversation "${params.conversationId}" is already completed`
+      );
+    }
+
+    if (params.rejectedBenchmarkId) {
+      await this.repository.createMessage({
+        conversationId: params.conversationId,
+        role: MessageRole.user,
+        kind: MessageKind.recommendation_rejected,
+        content: params.rejectedBenchmarkId,
+        options: null,
+      });
+    }
+
+    await this.repository.updateIntent(
+      params.conversationId,
+      ConversationIntent.create_new
+    );
+    await this.repository.updateStatus(
+      params.conversationId,
+      ConversationStatus.active
+    );
+
+    const wasActive = this.activeSessions.has(params.conversationId);
+    this.openSession(
+      params.conversationId,
+      params.onAgent,
+      params.onHypotheses
+    );
+    if (wasActive && ConversationIntent.create_new === conversation.intent) {
+      return;
+    }
+
+    const history = await this.buildHistory(params.conversationId);
+    this.agent.send(params.conversationId, {
+      type: 'init',
+      intent: ConversationIntent.create_new,
+      history,
+    });
   }
 
   /** Корректно закрыть сессию (по disconnect или isFinal). */
@@ -336,6 +439,10 @@ export class ConversationsService implements OnModuleDestroy {
     onHypotheses?: HypothesesGeneratedHandler
   ): Promise<void> {
     try {
+      if (payload.type === AgentMessageType.Error) {
+        onAgent(payload);
+        return;
+      }
       this.assertAgentPayload(payload);
 
       if (AgentMessageType.Question === payload.type) {
@@ -355,27 +462,6 @@ export class ConversationsService implements OnModuleDestroy {
           this.closeSession(conversationId);
         }
       } else if (AgentMessageType.Result === payload.type) {
-        const existing = await this.recommendationsService.findByConversationAndBenchmark(
-          conversationId,
-          payload.content.benchmarkId
-        );
-
-        if (existing) {
-          if (existing.status === RecommendationStatus.pending) {
-            // Повторный init при reconnect — рекомендация уже в БД и уже показана.
-            // Фронт гидрируется через GET /conversations/:id, дубль не нужен.
-            this.logger.debug(
-              `Skipping duplicate result (pending): conversationId="${conversationId}", benchmarkId="${payload.content.benchmarkId}"`
-            );
-          } else {
-            // selected или rejected — чат уже завершён, агент не должен был это слать.
-            this.logger.warn(
-              `Agent sent result for already-${existing.status} recommendation: conversationId="${conversationId}", benchmarkId="${payload.content.benchmarkId}"`
-            );
-          }
-          return;
-        }
-
         const saved = await this.repository.createMessage({
           conversationId,
           role: MessageRole.agent,
@@ -383,21 +469,19 @@ export class ConversationsService implements OnModuleDestroy {
           content: payload.content.label,
           optionId: null,
           options: {
-            benchmarkId: payload.content.benchmarkId,
+            ...(payload.content.benchmarkId
+              ? { benchmarkId: payload.content.benchmarkId }
+              : {}),
             status: payload.content.status,
           },
         });
 
-        await this.recommendationsService.createMany({
+        await this.repository.updateStatus(
           conversationId,
-          benchmarkIds: [payload.content.benchmarkId],
-        });
-
-        // переводим чат в ожидание выбора пользователя.
-        // сессию НЕ закрываем — юзер ещё должен выбрать/отклонить.
-        await this.repository.updateStatus(conversationId, ConversationStatus.awaiting_choice);
-
+          ConversationStatus.completed
+        );
         onAgent({ ...payload, id: saved.id });
+        this.closeSession(conversationId);
       } else if (AgentMessageType.Hypotheses === payload.type) {
         const saved = await this.repository.createMessage({
           conversationId,
@@ -452,15 +536,35 @@ export class ConversationsService implements OnModuleDestroy {
     }
   }
 
-  /** Сборка истории для init на основе сохранённых сообщений. */
-  private async buildHistory(conversationId: string, preloaded?: Message[]): Promise<HistoryEntry[]> {
-    if (preloaded) {
-      return preloaded.map((m) => this.toHistoryEntry(m));
-    }
+  /** Сборка истории Interviewer: сообщения плюс исходные поисковые запросы. */
+  private async buildHistory(conversationId: string): Promise<HistoryEntry[]> {
     const conversation = await this.repository.findByIdWithMessages(conversationId);
     if (!conversation) return [];
 
-    return conversation.messages.map((m: Message) => this.toHistoryEntry(m));
+    return [
+      ...conversation.messages.map((message: Message) => ({
+        createdAt: message.createdAt,
+        stableId: message.id,
+        entry: this.toHistoryEntry(message),
+      })),
+      ...conversation.recommendationRequests.map((request) => ({
+        createdAt: request.createdAt,
+        stableId: request.id,
+        entry: {
+          role: MessageRole.user,
+          content: {
+            kind: MessageKind.text,
+            label: request.query,
+          },
+        } satisfies HistoryEntry,
+      })),
+    ]
+      .sort(
+        (left, right) =>
+          left.createdAt.getTime() - right.createdAt.getTime() ||
+          left.stableId.localeCompare(right.stableId)
+      )
+      .map(({ entry }) => entry);
   }
 
   private toHistoryEntry(m: Message): HistoryEntry {
@@ -470,7 +574,7 @@ export class ConversationsService implements OnModuleDestroy {
         status?: AgentResultContent['status'];
       };
 
-      if (!opts.benchmarkId || !opts.status) {
+      if (!opts.status) {
         this.logger.warn(
           `Corrupted result message options: messageId="${m.id}" conversationId="${m.conversationId}" options=${JSON.stringify(m.options)}`
         );
@@ -481,7 +585,7 @@ export class ConversationsService implements OnModuleDestroy {
         content: {
           kind: MessageKind.result,
           label: m.content,
-          benchmarkId: opts.benchmarkId ?? '',
+          ...(opts.benchmarkId ? { benchmarkId: opts.benchmarkId } : {}),
           status: opts.status ?? 'done',
         },
       };

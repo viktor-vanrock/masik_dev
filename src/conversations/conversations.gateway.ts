@@ -6,9 +6,8 @@ import {
   OnGatewayDisconnect,
   SubscribeMessage,
   WebSocketGateway,
-  WebSocketServer,
 } from '@nestjs/websockets';
-import { Server, Socket } from 'socket.io';
+import { Socket } from 'socket.io';
 import { WsJwtAuthGuard } from '@/auth/jwt/ws-jwt-auth.guard';
 import { WsCurrentUser } from '@/common/decorators/wsCurrentUser.decorator';
 import { WsEvent } from '@/common/enums/wsEvents.enum';
@@ -18,7 +17,9 @@ import { RecommendationActionDto } from '@/recommendations/dto/recommendationAct
 import { RecommendationsService } from '@/recommendations/recommendations.service';
 import { ConversationsService } from './conversations.service';
 import { RegenerateHypothesesDto } from './dto/regenerateHypotheses.dto';
+import { RequestRecommendationsDto } from './dto/requestRecommendations.dto';
 import { SendMessageDto } from './dto/sendMessage.dto';
+import { StartBenchmarkCreationDto } from './dto/startBenchmarkCreation.dto';
 import { StartChatDto } from './dto/startChat.dto';
 import { AgentMessageWithId } from './types';
 import type { RequestUser } from '@/common/types/request.type';
@@ -26,27 +27,30 @@ import type { RequestUser } from '@/common/types/request.type';
 @UseGuards(WsJwtAuthGuard)
 @WebSocketGateway({
   path: '/api/socket.io',
-  cors: {
-    origin: '*',
-  },
 })
-export class ConversationsGateway
-implements OnGatewayConnection, OnGatewayDisconnect
+export class ConversationsGateway implements
+    OnGatewayConnection,
+    OnGatewayDisconnect
 {
   private readonly logger = new Logger(ConversationsGateway.name);
 
   private readonly socketByConversation = new Map<string, string>();
   private readonly conversationBySocket = new Map<string, string>();
 
-  @WebSocketServer()
-  server!: Server;
-
   constructor(
     private readonly service: ConversationsService,
-    private readonly recommendationsService: RecommendationsService
+    private readonly recommendationsService: RecommendationsService,
+    private readonly wsJwtAuthGuard: WsJwtAuthGuard
   ) {}
 
   handleConnection(client: Socket): void {
+    const user = this.wsJwtAuthGuard.authenticate(client);
+    if (!user) {
+      client.disconnect(true);
+      return;
+    }
+
+    client.data = { ...client.data, user };
     this.logger.log(`Client connected: ${client.id}`);
   }
 
@@ -87,12 +91,12 @@ implements OnGatewayConnection, OnGatewayDisconnect
   @SubscribeMessage(WsEvent.SendMessage)
   async onSendMessage(
     @ConnectedSocket() client: Socket,
+    @WsCurrentUser() user: RequestUser,
     @MessageBody() body: SendMessageDto
   ): Promise<void> {
     try {
-      this.bindSocket(client, body.conversationId);
-
       await this.service.sendUserMessage({
+        userId: user.id,
         conversationId: body.conversationId,
         kind: body.kind,
         value: body.value,
@@ -101,14 +105,58 @@ implements OnGatewayConnection, OnGatewayDisconnect
         onHypotheses: (generation) =>
           this.pushHypothesesGenerated(client, generation),
       });
+      this.bindSocket(client, body.conversationId);
     } catch (error) {
       this.handleError(client, error, 'Failed to send message');
+    }
+  }
+
+  @SubscribeMessage(WsEvent.RequestRecommendations)
+  async onRequestRecommendations(
+    @ConnectedSocket() client: Socket,
+    @WsCurrentUser() user: RequestUser,
+    @MessageBody() body: RequestRecommendationsDto
+  ) {
+    try {
+      const request = await this.service.requestRecommendations({
+        /**
+         * user.id пришёл из проверенного JWT.
+         * Никогда не доверяем userId из клиентского body.
+         */
+        userId: user.id,
+        conversationId: body.conversationId,
+        query: body.query,
+      });
+
+      /**
+       * Привязываем socket только после проверки владельца conversation.
+       * Иначе пользователь мог бы привязаться к чужому ID.
+       */
+      this.bindSocket(client, request.conversationId);
+
+      // Pending request уже сохранён в PostgreSQL до обращения к моделям.
+      client.emit(WsEvent.RecommendationRequestAccepted, {
+        requestId: request.id,
+        conversationId: request.conversationId,
+        status: request.status,
+        createdAt: request.createdAt,
+      });
+
+      const result = await this.service.executeRecommendationRequest(request);
+      client.emit(WsEvent.RecommendationResult, result);
+    } catch (error) {
+      this.handleError(
+        client,
+        error,
+        'Failed to request recommendations'
+      );
     }
   }
 
   @SubscribeMessage(WsEvent.SelectRecommendation)
   async onSelectRecommendation(
     @ConnectedSocket() client: Socket,
+    @WsCurrentUser() user: RequestUser,
     @MessageBody() body: RecommendationActionDto
   ): Promise<void> {
     try {
@@ -116,34 +164,22 @@ implements OnGatewayConnection, OnGatewayDisconnect
         `Selecting recommendation: id="${body.recommendationId}" clientId="${client.id}"`
       );
 
-      // 1) читаем рекомендацию (без записи) — нужны conversationId/benchmarkId
-      const recommendation = await this.recommendationsService.findById(
-        body.recommendationId
+      const recommendation = await this.recommendationsService.findByIdForUser(
+        body.recommendationId,
+        user.id
       );
-
-      // 2) отправляем агенту ПЕРВЫМ — если упадёт, в БД ничего не меняем
-      //    и socket-binding не трогаем (никаких побочных эффектов на провале)
-      await this.service.sendUserMessage({
-        conversationId: recommendation.conversationId,
-        kind: 'recommendation_selected',
-        value: recommendation.benchmarkId,
-        onAgent: (payload) => this.pushAgentMessage(client, payload),
-        onHypotheses: (generation) =>
-          this.pushHypothesesGenerated(client, generation),
-      });
-
-      // 3) агент принял — только теперь безопасно перепривязать сокет
       this.bindSocket(client, recommendation.conversationId);
 
-      // 4) сохраняем статус рекомендации и завершаем чат
       const updated = await this.recommendationsService.updateStatus({
         id: body.recommendationId,
         status: RecommendationStatus.selected,
       });
 
-      await this.service.completeConversation(recommendation.conversationId);
+      await this.service.acceptRecommendation(
+        recommendation.conversationId,
+        recommendation.benchmarkId
+      );
 
-      // 5) уведомляем фронт
       client.emit(WsEvent.RecommendationUpdated, updated);
       this.cleanupSocket(recommendation.conversationId);
     } catch (error) {
@@ -154,6 +190,7 @@ implements OnGatewayConnection, OnGatewayDisconnect
   @SubscribeMessage(WsEvent.RejectRecommendation)
   async onRejectRecommendation(
     @ConnectedSocket() client: Socket,
+    @WsCurrentUser() user: RequestUser,
     @MessageBody() body: RecommendationActionDto
   ): Promise<void> {
     try {
@@ -161,57 +198,77 @@ implements OnGatewayConnection, OnGatewayDisconnect
         `Rejecting recommendation: id="${body.recommendationId}" clientId="${client.id}"`
       );
 
-      // 1) читаем рекомендацию (без записи) — нужны conversationId/benchmarkId
-      const recommendation = await this.recommendationsService.findById(
-        body.recommendationId
+      const recommendation = await this.recommendationsService.findByIdForUser(
+        body.recommendationId,
+        user.id
       );
-
-      // 2) отправляем агенту ПЕРВЫМ — если упадёт, в БД ничего не меняем
-      //    и socket-binding не трогаем (никаких побочных эффектов на провале)
-      await this.service.sendUserMessage({
-        conversationId: recommendation.conversationId,
-        kind: 'recommendation_rejected',
-        value: recommendation.benchmarkId,
-        onAgent: (payload) => this.pushAgentMessage(client, payload),
-        onHypotheses: (generation) =>
-          this.pushHypothesesGenerated(client, generation),
-      });
-
-      // 3) агент принял — только теперь безопасно перепривязать сокет
       this.bindSocket(client, recommendation.conversationId);
 
-      // 4) сохраняем статус рекомендации и завершаем чат
       const updated = await this.recommendationsService.updateStatus({
         id: body.recommendationId,
         status: RecommendationStatus.rejected,
       });
 
-      await this.service.completeConversation(recommendation.conversationId);
-
-      // 5) уведомляем фронт
       client.emit(WsEvent.RecommendationUpdated, updated);
-      this.cleanupSocket(recommendation.conversationId);
+
+      await this.service.startBenchmarkCreation({
+        userId: user.id,
+        conversationId: recommendation.conversationId,
+        rejectedBenchmarkId: recommendation.benchmarkId,
+        onAgent: (payload) => this.pushAgentMessage(client, payload),
+        onHypotheses: (generation) =>
+          this.pushHypothesesGenerated(client, generation),
+      });
+
+      client.emit(WsEvent.BenchmarkCreationStarted, {
+        conversationId: recommendation.conversationId,
+      });
     } catch (error) {
       this.handleError(client, error, 'Failed to reject recommendation');
+    }
+  }
+
+  @SubscribeMessage(WsEvent.StartBenchmarkCreation)
+  async onStartBenchmarkCreation(
+    @ConnectedSocket() client: Socket,
+    @WsCurrentUser() user: RequestUser,
+    @MessageBody() body: StartBenchmarkCreationDto
+  ): Promise<void> {
+    try {
+      await this.service.startBenchmarkCreation({
+        userId: user.id,
+        conversationId: body.conversationId,
+        onAgent: (payload) => this.pushAgentMessage(client, payload),
+        onHypotheses: (generation) =>
+          this.pushHypothesesGenerated(client, generation),
+      });
+      this.bindSocket(client, body.conversationId);
+      client.emit(WsEvent.BenchmarkCreationStarted, {
+        conversationId: body.conversationId,
+      });
+    } catch (error) {
+      this.handleError(client, error, 'Failed to start benchmark creation');
     }
   }
 
   @SubscribeMessage(WsEvent.RegenerateHypotheses)
   async onRegenerateHypotheses(
     @ConnectedSocket() client: Socket,
+    @WsCurrentUser() user: RequestUser,
     @MessageBody() body: RegenerateHypothesesDto
   ): Promise<void> {
     try {
       this.logger.log(
         `Regenerating hypotheses: conversationId="${body.conversationId}" clientId="${client.id}"`
       );
-      this.bindSocket(client, body.conversationId);
       await this.service.regenerateHypotheses({
+        userId: user.id,
         conversationId: body.conversationId,
         onAgent: (payload) => this.pushAgentMessage(client, payload),
         onHypotheses: (generation) =>
           this.pushHypothesesGenerated(client, generation),
       });
+      this.bindSocket(client, body.conversationId);
     } catch (error) {
       this.handleError(client, error, 'Failed to regenerate hypotheses');
     }
@@ -254,4 +311,5 @@ implements OnGatewayConnection, OnGatewayDisconnect
     this.logger.error(`${fallback}: ${message}`);
     client.emit(WsEvent.Error, { message });
   }
+
 }

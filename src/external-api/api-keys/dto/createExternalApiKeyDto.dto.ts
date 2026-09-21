@@ -4,12 +4,14 @@ import {
   ArrayUnique,
   IsArray,
   IsDateString,
+  IsIn,
   IsNotEmpty,
   IsOptional,
   IsString,
   Matches,
   MaxLength,
 } from 'class-validator';
+import { EXTERNAL_API_KEY_SCOPES } from '../external-api-key.constants';
 
 export class CreateExternalApiKeyDto {
   @ApiProperty({
@@ -29,9 +31,15 @@ export class CreateExternalApiKeyDto {
   description?: string;
 
   @ApiPropertyOptional({
-    example: ['benchmark-tests:read'],
+    example: [
+      'benchmark-tests:read',
+      'metric-definitions:read',
+      'models:write',
+      'metric-results:write',
+    ],
     description:
       'Permissions granted to the key. Defaults to benchmark-tests:read.',
+    enum: EXTERNAL_API_KEY_SCOPES,
     type: [String],
   })
   @IsOptional()
@@ -40,6 +48,7 @@ export class CreateExternalApiKeyDto {
   @ArrayUnique()
   @IsString({ each: true })
   @Matches(/^[a-z0-9-]+:[a-z0-9-]+$/, { each: true })
+  @IsIn(EXTERNAL_API_KEY_SCOPES, { each: true })
   scopes?: string[];
 
   @ApiPropertyOptional({

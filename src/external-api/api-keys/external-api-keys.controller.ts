@@ -10,23 +10,25 @@ import {
   Post,
 } from '@nestjs/common';
 import {
-  ApiBearerAuth,
+  ApiCookieAuth,
   ApiCreatedResponse,
   ApiNoContentResponse,
   ApiOkResponse,
   ApiOperation,
   ApiTags,
 } from '@nestjs/swagger';
+import { AUTH_COOKIE_NAME } from '@/auth/cookie/authCookie';
 import { CurrentUser } from '@/common/decorators/currentUser.decorator';
 import { Roles } from '@/common/decorators/role.decorator';
 import { Role } from '@/common/enums/role.enum';
 import { type RequestUser } from '@/common/types/request.type';
 import { CreateExternalApiKeyDto } from './dto/createExternalApiKeyDto.dto';
 import { ExternalApiKeyResponseDto, ExternalApiKeyPublicDto } from './dto/externalApiKeyResponseDto.dto';
+import { EXTERNAL_API_KEY_SCOPES } from './external-api-key.constants';
 import { ExternalApiKeysService } from './external-api-keys.service';
 
 @ApiTags('external-api-keys')
-@ApiBearerAuth()
+@ApiCookieAuth(AUTH_COOKIE_NAME)
 @Controller('external-api/api-keys')
 export class ExternalApiKeysController {
   constructor(private readonly apiKeysService: ExternalApiKeysService) {}
@@ -56,6 +58,24 @@ export class ExternalApiKeysController {
   @ApiOkResponse({ type: [ExternalApiKeyPublicDto] })
   async findAllApiKeys(): Promise<ExternalApiKeyPublicDto[]> {
     return this.apiKeysService.findAllApiKeys();
+  }
+
+  @Roles(Role.Admin, Role.SuperUser)
+  @Get('scopes')
+  @ApiOperation({
+    summary: 'Get available external API key scopes',
+    description:
+      'Returns the server-side allowlist of permissions that can be granted to an external API key.',
+  })
+  @ApiOkResponse({
+    schema: {
+      type: 'array',
+      items: { type: 'string' },
+      example: EXTERNAL_API_KEY_SCOPES,
+    },
+  })
+  getAvailableScopes(): string[] {
+    return [...EXTERNAL_API_KEY_SCOPES];
   }
 
   @Roles(Role.Admin, Role.SuperUser)

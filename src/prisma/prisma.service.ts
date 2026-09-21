@@ -1,7 +1,7 @@
 import {
   Injectable,
   Logger,
-  OnModuleDestroy,
+  OnApplicationShutdown,
   OnModuleInit,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -11,7 +11,7 @@ import { PrismaClient } from '@/generated/prisma/client';
 @Injectable()
 export class PrismaService
   extends PrismaClient
-  implements OnModuleInit, OnModuleDestroy
+  implements OnModuleInit, OnApplicationShutdown
 {
   private readonly logger = new Logger(PrismaService.name);
 
@@ -34,7 +34,7 @@ export class PrismaService
     this.logger.log('Prisma connected to PostgreSQL');
   }
 
-  async onModuleDestroy() {
+  async onApplicationShutdown(): Promise<void> {
     this.logger.log('Disconnecting Prisma...');
     await this.$disconnect();
   }

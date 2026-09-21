@@ -1,6 +1,7 @@
 import { AgentMessageType } from '@/common/enums/agentMessageType.enum';
 import { Prisma } from '@/generated/prisma/client';
 import { HypothesisGenerationWithHypotheses } from '@/hypotheses/types';
+import { RecommendationResultNotification } from '@/recommendations/types';
 
 export const conversationFullInclude = {
   messages: {
@@ -11,6 +12,31 @@ export const conversationFullInclude = {
   recommendations: {
     orderBy: {
       createdAt: 'asc',
+    },
+  },
+  recommendationRequests: {
+    orderBy: {
+      createdAt: 'asc',
+    },
+    select: {
+      id: true,
+      conversationId: true,
+      query: true,
+      topK: true,
+      status: true,
+      attemptCount: true,
+      maxAttempts: true,
+      nextRetryAt: true,
+      retrievalVersion: true,
+      rerankerVersion: true,
+      retrievalDurationMs: true,
+      resultPayload: true,
+      errorCode: true,
+      errorMessage: true,
+      retryable: true,
+      completedAt: true,
+      createdAt: true,
+      updatedAt: true,
     },
   },
 } satisfies Prisma.ConversationInclude;
@@ -33,7 +59,11 @@ export type AgentQuestionContent = {
 export type AgentResultContent = {
   kind: 'result';
   label: string;
-  benchmarkId: string;
+  /**
+   * Заполняется только если Interviewer действительно создал сущность в
+   * Catalogue. Для текстового ТЗ/черновика фиктивный ID не нужен.
+   */
+  benchmarkId?: string;
   status: 'finished' | 'done';
 };
 
@@ -100,6 +130,7 @@ export type StartChatParams = {
 };
 
 export type SendUserMessageParams = {
+  userId: string;
   conversationId: string;
   kind: UserMessageContent['kind'];
   value: string;
@@ -107,3 +138,24 @@ export type SendUserMessageParams = {
   onAgent: AgentMessageHandler;
   onHypotheses?: HypothesesGeneratedHandler;
 };
+
+export type RequestRecommendationsParams = {
+  /**
+   * Берём userId из проверенного JWT, а не из WebSocket body.
+   */
+  userId: string;
+
+  conversationId: string;
+  query: string;
+};
+
+export type StartBenchmarkCreationParams = {
+  userId: string;
+  conversationId: string;
+  rejectedBenchmarkId?: string;
+  onAgent: AgentMessageHandler;
+  onHypotheses?: HypothesesGeneratedHandler;
+};
+
+export type ExecuteRecommendationRequestResult =
+  RecommendationResultNotification;

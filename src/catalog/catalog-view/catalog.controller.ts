@@ -1,6 +1,5 @@
 import { Controller, Get, Query } from '@nestjs/common';
 import {
-  ApiBearerAuth,
   ApiExtraModels,
   ApiOkResponse,
   ApiOperation,
@@ -17,7 +16,6 @@ import {
 } from './dto/catalogResponse.dto';
 
 @ApiTags('catalog')
-@ApiBearerAuth()
 @ApiUnauthorizedResponse({ description: 'Missing or invalid JWT token' })
 @ApiExtraModels(
   BenchmarkGroupSuiteDto,

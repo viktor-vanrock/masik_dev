@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { PrismaModule } from '@/prisma/prisma.module';
+import { BenchmarkSearchModule } from '../search/benchmark-search.module';
 import { DictionaryRegistry } from './dictionary-registry';
 import { AbilityTaxonsHandler } from './handlers/ability-taxons.handler';
 import { CapabilitiesHandler } from './handlers/capabilities.handler';
@@ -16,7 +17,7 @@ import { SettingsController } from './settings.controller';
 import { SettingsService } from './settings.service';
 
 @Module({
-  imports: [PrismaModule],
+  imports: [PrismaModule, BenchmarkSearchModule],
   controllers: [SettingsController],
   providers: [
     MacroGroupsHandler,

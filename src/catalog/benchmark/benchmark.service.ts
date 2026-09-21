@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import { InfiniteDataResponseType } from '@/common/types/infiniteDataResponse.type';
 import { Prisma } from '@/generated/prisma/client';
+import { BenchmarkSearchService } from '../search/benchmark-search.service';
 import { BenchmarkMapper } from './benchmark.mapper';
 import { BenchmarkQueryDto } from './dto/benchmarkQuery.dto';
 import { CreateBenchmarkDto } from './dto/createBenchmark.dto';
@@ -21,7 +22,8 @@ export class BenchmarkService {
   constructor(
     @Inject(IBenchmarkRepository)
     private readonly benchmarkRepository: IBenchmarkRepository,
-    private readonly benchmarkMapper: BenchmarkMapper
+    private readonly benchmarkMapper: BenchmarkMapper,
+    private readonly benchmarkSearchService: BenchmarkSearchService
   ) {}
 
   async findAll(
@@ -101,6 +103,7 @@ export class BenchmarkService {
 
     try {
       const benchmark = await this.benchmarkRepository.updateById(id, dto);
+      await this.reindexSuiteBestEffort(id);
       this.logger.log(`Benchmark suite updated successfully: id="${benchmark.id}"`);
       return this.benchmarkMapper.toDto(benchmark);
     } catch (err) {
@@ -127,6 +130,7 @@ export class BenchmarkService {
     }
 
     const restored = await this.benchmarkRepository.restoreById(id);
+    await this.reindexSuiteBestEffort(id);
     this.logger.log(`Benchmark suite restored successfully: id="${id}"`);
     return this.benchmarkMapper.toDto(restored);
   }
@@ -158,5 +162,17 @@ export class BenchmarkService {
     await this.benchmarkRepository.softDeleteById(id);
 
     this.logger.log(`Benchmark suite deleted successfully: id="${id}"`);
+  }
+
+  private async reindexSuiteBestEffort(id: string): Promise<void> {
+    try {
+      await this.benchmarkSearchService.reindexSuite(id);
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.logger.error(
+        'Benchmark suite was saved, but search documents could not be reindexed: ' +
+        `id="${id}", error="${message}"`
+      );
+    }
   }
 }

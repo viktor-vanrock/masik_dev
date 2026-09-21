@@ -1,0 +1,176 @@
+import { BadRequestException } from '@nestjs/common';
+import { BenchmarkSearchService } from '@/catalog/search/benchmark-search.service';
+import {
+  RecommendationRequest,
+  RecommendationRequestStatus,
+} from '@/generated/prisma/client';
+import { FactorySelectionService } from '../factory-selection.service';
+import { RecommendationRequestsService } from '../recommendation-requests.service';
+import { IRecommendationRequestsRepository } from '../repository/recommendation-requests.repository.interface';
+
+describe('RecommendationRequestsService', () => {
+  const createPending = jest.fn();
+  const complete = jest.fn();
+  const fail = jest.fn();
+  const retrieve = jest.fn();
+  const select = jest.fn();
+  const repository = {
+    createPending,
+    complete,
+    fail,
+  } as unknown as IRecommendationRequestsRepository;
+  const search = { retrieve } as unknown as BenchmarkSearchService;
+  const service = new RecommendationRequestsService(repository, search, { select } as unknown as FactorySelectionService);
+  const request = recommendationRequest();
+  const candidates = [
+    {
+      benchmarkId: 'vector-first',
+      document: 'Benchmark: code generation',
+      score: 0.93,
+      sourceUpdatedAt: '2026-08-25T12:00:00.000Z',
+    },
+    {
+      benchmarkId: 'hybrid-second',
+      document: 'Benchmark: medical questions',
+      score: 0.72,
+      sourceUpdatedAt: '2026-08-25T12:00:00.000Z',
+    },
+  ] as const;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    createPending.mockResolvedValue(request);
+    select.mockResolvedValue([{ benchmarkId: 'hybrid-second', explanation: 'Подходит для медицинских вопросов.' }]);
+    retrieve.mockResolvedValue({
+      candidates,
+      retrievalVersion: 'gigachat:dim-1024:pgvector-fts-ru-en-rrf60-v1',
+      durationMs: 12,
+    });
+    complete.mockResolvedValue({
+      request: { ...request, status: RecommendationRequestStatus.completed },
+      recommendations: [
+        {
+          id: 'recommendation-id',
+          conversationId: request.conversationId,
+          benchmarkId: 'hybrid-second',
+          status: 'pending',
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        },
+      ],
+    });
+  });
+
+  it('persists a normalized pending request before model calls', async () => {
+    await service.createPending({
+      conversationId: 'conversation-id',
+      query: '  Нужен медицинский бенчмарк  ',
+    });
+
+    expect(createPending).toHaveBeenCalledWith({
+      id: expect.any(String),
+      conversationId: 'conversation-id',
+      query: 'Нужен медицинский бенчмарк',
+      topK: 1,
+    });
+    expect(retrieve).not.toHaveBeenCalled();
+  });
+
+  it('uses Factory selection instead of the first search hit and persists the explanation', async () => {
+    const notification = await service.execute(request);
+
+    expect(retrieve).toHaveBeenCalledWith(request.query);
+    expect(select).toHaveBeenCalledWith(request.id, request.query, candidates, request.topK);
+    expect(complete).toHaveBeenCalledWith({
+      id: request.id,
+      retrievalVersion: 'gigachat:dim-1024:pgvector-fts-ru-en-rrf60-v1',
+      retrievalDurationMs: 12,
+      candidatePayload: candidates,
+      resultPayload: [{
+        benchmarkId: 'hybrid-second',
+        rank: 1,
+        score: 0.72,
+        explanation: 'Подходит для медицинских вопросов.',
+        sourceUpdatedAt: '2026-08-25T12:00:00.000Z',
+      }],
+    });
+    expect(notification).toEqual(expect.objectContaining({
+      status: 'completed',
+      requestId: request.id,
+    }));
+  });
+
+  it('completes an empty search without inventing recommendations', async () => {
+    select.mockResolvedValue([]);
+    complete.mockResolvedValue({ request, recommendations: [] });
+    retrieve.mockResolvedValue({ candidates: [], retrievalVersion: 'hybrid-v1', durationMs: 1 });
+    expect(await service.execute(request)).toEqual(expect.objectContaining({ recommendations: [] }));
+    expect(complete).toHaveBeenCalledWith(expect.objectContaining({ resultPayload: [] }));
+  });
+
+  it('persists a failed request if retrieval/embedder fails', async () => {
+    retrieve.mockRejectedValue(new Error('embedding timeout'));
+    fail.mockResolvedValue({
+      ...request,
+      status: RecommendationRequestStatus.failed,
+      errorCode: 'RECOMMENDATION_SEARCH_FAILED',
+      errorMessage: 'embedding timeout',
+      retryable: true,
+    });
+
+    const notification = await service.execute(request);
+
+    expect(fail).toHaveBeenCalledWith({
+      id: request.id,
+      errorCode: 'RECOMMENDATION_SEARCH_FAILED',
+      errorMessage: 'embedding timeout',
+      retryable: true,
+    });
+    expect(notification).toEqual(expect.objectContaining({ status: 'failed' }));
+  });
+
+  it('does not fall back to search order if Factory fails', async () => {
+    select.mockRejectedValue(new Error('Factory selection failed'));
+    fail.mockResolvedValue({ ...request, status: 'failed' });
+    expect(await service.execute(request)).toEqual(expect.objectContaining({ status: 'failed' }));
+    expect(complete).not.toHaveBeenCalled();
+  });
+
+  it('rejects invalid query and topK before persistence', async () => {
+    await expect(service.createPending({
+      conversationId: 'conversation-id',
+      query: '   ',
+    })).rejects.toBeInstanceOf(BadRequestException);
+    await expect(service.createPending({
+      conversationId: 'conversation-id',
+      query: 'query',
+      topK: 101,
+    })).rejects.toBeInstanceOf(BadRequestException);
+    expect(createPending).not.toHaveBeenCalled();
+  });
+});
+
+function recommendationRequest(): RecommendationRequest {
+  const now = new Date('2026-08-25T12:00:00.000Z');
+  return {
+    id: 'f2cc095f-c816-4581-9661-fc470bd25b3d',
+    conversationId: 'e01df09d-9e98-4386-9c8e-8d3bab29de60',
+    query: 'Нужен медицинский бенчмарк',
+    topK: 1,
+    status: RecommendationRequestStatus.pending,
+    attemptCount: 1,
+    maxAttempts: 1,
+    nextRetryAt: null,
+    retrievalVersion: null,
+    candidatePayload: null,
+    rerankerVersion: null,
+    retrievalDurationMs: null,
+    resultPayload: null,
+    errorCode: null,
+    errorMessage: null,
+    retryable: null,
+    completedAt: null,
+    createdAt: now,
+    updatedAt: now,
+  };
+}
