@@ -4,9 +4,9 @@ import { EmbeddingService } from '../embedding.service';
 
 const config: EmbeddingEnvType = {
   provider: 'gigachat', model: 'Embeddings-2', dimensions: 1024,
-  sourceDimensions: 1024, specId: 'gigachat-test', apiKey: '',
+  sourceDimensions: 1024, specId: 'gigachat-test',
   url: 'https://gigachat.example/embeddings', authUrl: 'https://auth.example/oauth',
-  credentials: 'test-credentials', scope: 'GIGACHAT_API_CORP', queryInstruction: '',
+  credentials: 'test-credentials', scope: 'GIGACHAT_API_CORP',
   timeoutMs: 1000, maxRetries: 0, retryDelayMs: 0, batchSize: 16,
   retrievalCandidateLimit: 20,
 };
@@ -16,7 +16,9 @@ const token = (value = 'access-token') => new Response(JSON.stringify({
 const vectors = (value = [1, ...Array<number>(1023).fill(0)]) => new Response(JSON.stringify({
   data: [{ index: 0, embedding: value }],
 }));
-const service = () => new EmbeddingService({ getOrThrow: () => config } as unknown as ConfigService);
+const service = (overrides: Partial<EmbeddingEnvType> = {}) => new EmbeddingService({
+  getOrThrow: () => ({ ...config, ...overrides }),
+} as unknown as ConfigService);
 
 describe('GigaChat embeddings', () => {
   afterEach(() => jest.restoreAllMocks());
@@ -71,6 +73,39 @@ describe('GigaChat embeddings', () => {
   it('does not expose OAuth response bodies on failure', async () => {
     jest.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('secret from upstream', { status: 403 }));
     await expect(service().embedQuery('query')).rejects.toThrow('HTTP 403');
+  });
+
+  it('retries transport errors but reuses the OAuth token', async () => {
+    const http = jest.spyOn(globalThis, 'fetch').mockResolvedValueOnce(token())
+      .mockResolvedValueOnce(new Response('', { status: 503 }))
+      .mockRejectedValueOnce(new TypeError('network reset'))
+      .mockResolvedValueOnce(vectors());
+    await expect(service({ maxRetries: 2 }).embedQuery('query')).resolves.toBeDefined();
+    expect(http).toHaveBeenCalledTimes(4);
+    expect(http.mock.calls.filter(([url]) => url === config.authUrl)).toHaveLength(1);
+  });
+
+  it.each([
+    [Array<number>(1024).fill(0), 'zero norm'],
+    [['not-a-number', ...Array<number>(1023).fill(0)], 'non-finite'],
+  ])('rejects invalid vectors', async (vector, message) => {
+    jest.spyOn(globalThis, 'fetch').mockResolvedValueOnce(token()).mockResolvedValueOnce(
+      new Response(JSON.stringify({ data: [{ index: 0, embedding: vector }] }))
+    );
+    await expect(service().embedQuery('query')).rejects.toThrow(message);
+  });
+
+  it('restores batch order and normalizes without truncation', async () => {
+    jest.spyOn(globalThis, 'fetch').mockResolvedValueOnce(token()).mockResolvedValueOnce(
+      new Response(JSON.stringify({ data: [
+        { index: 1, embedding: [0, 5, ...Array<number>(1022).fill(0)] },
+        { index: 0, embedding: [3, 4, ...Array<number>(1022).fill(0)] },
+      ] }))
+    );
+    const result = await service().embedDocuments(['first', 'second']);
+    expect(result[0].values.slice(0, 2)).toEqual([0.6, 0.8]);
+    expect(result[1].values.slice(0, 2)).toEqual([0, 1]);
+    expect(result.every((item) => 1024 === item.values.length)).toBe(true);
   });
 
   it('embeds every part of a long document and normalizes the pooled vector', async () => {

@@ -16,10 +16,12 @@ describe('PostgreSQL hybrid retrieval', () => {
   beforeAll(async () => {
     db = new PGlite({ extensions: { vector } });
     await db.exec(`
-      CREATE TABLE benchmarks (id text PRIMARY KEY, deleted_at timestamptz);
+      CREATE TABLE benchmarks (id text PRIMARY KEY, deleted_at timestamptz,
+        name text, name_en text, description text, description_en text);
       CREATE TABLE benchmark_tests (
         id varchar(160) PRIMARY KEY, benchmark_id text, updated_at timestamptz,
-        validation_status text DEFAULT 'published', deleted_at timestamptz
+        validation_status text DEFAULT 'published', deleted_at timestamptz,
+        name text, name_en text, description text, description_en text
       );
       CREATE TABLE recommendation_requests (id text);
       INSERT INTO benchmarks (id) VALUES ('suite');
@@ -96,6 +98,26 @@ describe('PostgreSQL hybrid retrieval', () => {
     expect(await repository.findOutOfSyncIds('test', 2)).toEqual(['missing', 'old']);
     await db.exec('UPDATE benchmark_tests SET validation_status = \'draft\' WHERE id = \'old\';');
     expect(await repository.findOutOfSyncIds('test', 2)).toEqual(['missing']);
+  });
+
+  it('searches source text without indexed documents and filters hidden rows', async () => {
+    for (const [id, name, status] of [
+      ['a', 'Русский язык', 'published'], ['b', 'Тесты на русский язык', 'validation'],
+      ['draft', 'Русский язык', 'draft'], ['deleted', 'Русский язык', 'published'],
+      ['other', 'English math', 'published'],
+    ]) {
+      await db.query(`INSERT INTO benchmark_tests
+        (id, benchmark_id, updated_at, name, validation_status) VALUES ($1,'suite',$2,$3,$4)`,
+      [id, updatedAt, name, status]);
+    }
+    await db.exec('UPDATE benchmark_tests SET deleted_at = now() WHERE id = \'deleted\'');
+    expect((await repository.searchNaive('РУССКИЙ язык', 20)).map((r) => r.benchmarkId)).toEqual(['a', 'b']);
+    expect((await repository.searchNaive('русский язык', 1)).map((r) => r.benchmarkId)).toEqual(['a']);
+    expect(await repository.searchNaive('%_!!!', 20)).toEqual([]);
+    expect(await repository.searchNaive('\'); DROP TABLE benchmark_tests; --', 20)).toEqual([]);
+    await db.exec('UPDATE benchmarks SET deleted_at = now() WHERE id = \'suite\'');
+    expect(await repository.searchNaive('русский', 20)).toEqual([]);
+    await db.exec('UPDATE benchmarks SET deleted_at = NULL WHERE id = \'suite\'');
   });
 
   it('handles punctuation, stop words and SQL-like input safely with stable ties', async () => {

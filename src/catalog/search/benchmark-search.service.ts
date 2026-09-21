@@ -9,6 +9,7 @@ import { EmbeddingService } from './embedding.service';
 import {
   BenchmarkRetrievalResult,
   BenchmarkSearchSource,
+  SearchDocumentRow,
 } from './types';
 
 @Injectable()
@@ -30,24 +31,35 @@ export class BenchmarkSearchService {
     if (!normalizedQuery) throw new Error('Retrieval query must not be empty');
 
     const startedAt = Date.now();
-    const embedding = await this.embeddings.embedQuery(normalizedQuery);
-    const rows = await this.repository.search({
-      query: normalizedQuery,
-      embedding: embedding.values,
-      embeddingSpecId: this.embeddings.specId,
-      limit: this.config.retrievalCandidateLimit,
-    });
+    try {
+      const embedding = await this.embeddings.embedQuery(normalizedQuery);
+      const rows = await this.repository.search({
+        query: normalizedQuery, embedding: embedding.values,
+        embeddingSpecId: this.embeddings.specId,
+        limit: this.config.retrievalCandidateLimit,
+      });
+      if (rows.length) {
+        return this.result(rows,
+          `${this.embeddings.specId}:dim-${embedding.dimensions}:pgvector-fts-ru-en-rrf60-v1`, startedAt);
+      }
+    } catch {
+      this.logger.warn('Hybrid retrieval unavailable; using source-table text search');
+    }
+    return this.retrieveNaive(normalizedQuery, startedAt);
+  }
 
+  async retrieveNaive(query: string, startedAt = Date.now()): Promise<BenchmarkRetrievalResult> {
+    const rows = await this.repository.searchNaive(query, this.config.retrievalCandidateLimit);
+    return this.result(rows, 'postgres-substring-v1', startedAt);
+  }
+
+  private result(rows: SearchDocumentRow[], retrievalVersion: string, startedAt: number): BenchmarkRetrievalResult {
     return {
       candidates: rows.map((row) => ({
-        benchmarkId: row.benchmarkId,
-        document: row.document,
-        score: Number(row.score),
+        benchmarkId: row.benchmarkId, document: row.document, score: Number(row.score),
         sourceUpdatedAt: row.sourceUpdatedAt.toISOString(),
       })),
-      retrievalVersion:
-        `${this.embeddings.specId}:dim-${embedding.dimensions}:pgvector-fts-ru-en-rrf60-v1`,
-      durationMs: Date.now() - startedAt,
+      retrievalVersion, durationMs: Date.now() - startedAt,
     };
   }
 
@@ -92,10 +104,10 @@ export class BenchmarkSearchService {
 
   async syncIndex(): Promise<{ indexed: number; failed: number }> {
     const ids = await this.repository.findOutOfSyncIds(this.embeddings.specId, this.config.dimensions);
-    return this.reindexIds(ids);
+    return this.reindexIds(ids, true);
   }
 
-  private async reindexIds(ids: readonly string[]): Promise<{ indexed: number; failed: number }> {
+  private async reindexIds(ids: readonly string[], stopOnFailure = false): Promise<{ indexed: number; failed: number }> {
 
     let indexed = 0;
     let failed = 0;
@@ -112,6 +124,10 @@ export class BenchmarkSearchService {
           `Benchmark search reindex batch failed: offset=${offset}, ` +
           `count=${batch.length}, error="${message}"`
         );
+        if (stopOnFailure) {
+          failed += ids.length - offset - batch.length;
+          break;
+        }
       }
     }
 

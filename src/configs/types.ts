@@ -69,20 +69,19 @@ export type KafkaEnvType = {
   recommendationRetryMaxDelayMs: number;
 };
 
-export type EmbeddingProviderMode = 'mock' | 'gigachat' | 'openai-compatible';
+export type EmbeddingProviderMode = 'mock' | 'gigachat';
 
 export type EmbeddingEnvType = {
   provider: EmbeddingProviderMode;
   url: string;
-  apiKey: string;
   model: string;
   specId: string;
   credentials?: string;
+  baseUrl?: string;
   authUrl?: string;
   scope?: string;
   dimensions: number;
   sourceDimensions: number;
-  queryInstruction: string;
   timeoutMs: number;
   maxRetries: number;
   retryDelayMs: number;
