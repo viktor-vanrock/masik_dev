@@ -7,7 +7,7 @@ image:
   args: ['scripts/run-runtime.sh', 'serve']
 
 # Reuses the release image/tag. Only missing or stale searchable documents are
-# embedded; failures block this rollout instead of serving an empty index.
+# embedded; embedding failures allow startup with source-table text search.
 initContainer:
   name: search-index
   image: {}

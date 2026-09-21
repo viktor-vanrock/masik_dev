@@ -213,6 +213,33 @@ export class BenchmarkSearchRepository {
     `);
   }
 
+  async searchNaive(query: string, limit: number): Promise<SearchDocumentRow[]> {
+    const terms = [...new Set(query.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [])]
+      .filter((term) => term.length >= 2).slice(0, 32);
+    if (!terms.length) return [];
+    const words = Prisma.join(terms.map((term) => Prisma.sql`(${term}::text)`));
+    return this.prisma.$queryRaw<SearchDocumentRow[]>(Prisma.sql`
+      WITH words(term) AS (VALUES ${words}), eligible AS (
+        SELECT tests."id", tests."updated_at",
+          concat_ws(' ', tests."name", tests."name_en", tests."description",
+            tests."description_en", suites."name", suites."name_en",
+            suites."description", suites."description_en") AS document
+        FROM "benchmark_tests" tests
+        INNER JOIN "benchmarks" suites ON suites."id" = tests."benchmark_id"
+        WHERE tests."deleted_at" IS NULL AND suites."deleted_at" IS NULL
+          AND tests."validation_status" IN ('published', 'validation')
+      )
+      SELECT eligible."id" AS "benchmarkId", eligible.document,
+        0::double precision AS "vectorScore",
+        COUNT(*)::double precision / ${terms.length} AS score,
+        eligible."updated_at" AS "sourceUpdatedAt"
+      FROM eligible INNER JOIN words ON strpos(lower(eligible.document), words.term) > 0
+      GROUP BY eligible."id", eligible.document, eligible."updated_at"
+      ORDER BY score DESC, eligible."id"
+      LIMIT ${limit}
+    `);
+  }
+
   private vectorLiteral(values: readonly number[]): string {
     if (
       0 === values.length ||

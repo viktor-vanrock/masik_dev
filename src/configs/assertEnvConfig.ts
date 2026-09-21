@@ -79,42 +79,24 @@ export function assertEnvConfig(configService: ConfigService): void {
     'mock' === embedding.provider
   ) {
     throw new Error(
-      'EMBEDDING_PROVIDER=mock is not allowed in production.'
+      'Mock embeddings are not allowed in production.'
     );
   }
 
-  if ('mock' !== embedding.provider) {
-    if (!embedding.url) {
-      throw new Error(
-        'EMBEDDING_URL is required for the configured provider.'
-      );
-    }
-
-    if (!embedding.model) {
-      throw new Error(
-        'EMBEDDING_MODEL is required for the configured provider.'
-      );
-    }
-
-    try {
-      const embeddingUrl = new URL(embedding.url);
-      if (!['http:', 'https:'].includes(embeddingUrl.protocol)) {
-        throw new Error('unsupported protocol');
-      }
-    } catch {
-      throw new Error('EMBEDDING_URL must be a valid HTTP(S) URL.');
-    }
+  if ('mock' !== embedding.provider && !embedding.model) {
+    throw new Error('Embedding model is required in the search config.');
   }
 
   if ('gigachat' === embedding.provider) {
-    if (!embedding.credentials || !embedding.scope) {
-      throw new Error('GIGACHAT_CREDENTIALS and GIGACHAT_SCOPE are required.');
-    }
-    try {
-      if (new URL(embedding.authUrl ?? '').protocol !== 'https:') throw new Error();
-      if (new URL(embedding.url).protocol !== 'https:') throw new Error();
-    } catch {
-      throw new Error('GigaChat auth and embedding URLs must use HTTPS.');
+    for (const [name, value] of [
+      ['GIGACHAT_BASE_URL', embedding.baseUrl],
+      ['GIGACHAT_AUTH_URL', embedding.authUrl],
+    ]) {
+      try {
+        if ('https:' !== new URL(value ?? '').protocol) throw new Error('unsupported protocol');
+      } catch {
+        throw new Error(`${name} must be a valid HTTPS URL.`);
+      }
     }
     if (embedding.dimensions !== 1024 || embedding.sourceDimensions !== 1024) {
       throw new Error('GigaChat Embeddings-2 requires exactly 1024 dimensions.');
@@ -127,6 +109,6 @@ export function assertEnvConfig(configService: ConfigService): void {
     throw new Error('Invalid embedding dimensions.');
   }
   if (embedding.retrievalCandidateLimit > 100) {
-    throw new Error('RETRIEVAL_CANDIDATE_LIMIT cannot exceed 100.');
+    throw new Error('Search candidate limit cannot exceed 100.');
   }
 }

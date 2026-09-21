@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { BadRequestException, Inject, Injectable, Logger } from '@nestjs/common';
 import { BenchmarkSearchService } from '@/catalog/search/benchmark-search.service';
 import { RecommendationRequest } from '@/generated/prisma/client';
-import { FactorySelectionService } from './factory-selection.service';
+import { FactorySelectionService, SelectedRecommendation } from './factory-selection.service';
 import { IRecommendationRequestsRepository } from './repository/recommendation-requests.repository.interface';
 import {
   CreateRecommendationRequestParams,
@@ -54,12 +54,26 @@ export class RecommendationRequestsService {
     request: RecommendationRequest
   ): Promise<RecommendationResultNotification> {
     try {
-      const retrieval = await this.benchmarkSearchService.retrieve(
+      let retrieval = await this.benchmarkSearchService.retrieve(
         request.query
       );
-      const selected = await this.selection.select(
-        request.id, request.query, retrieval.candidates, request.topK
+      let selected: SelectedRecommendation[];
+      const localSelection = () => retrieval.candidates.slice(0, request.topK).map(
+        ({ benchmarkId }) => ({ benchmarkId, explanation: 'Найдено по текстовому совпадению в каталоге.' })
       );
+      if ('postgres-substring-v1' === retrieval.retrievalVersion) {
+        selected = localSelection();
+      } else {
+        try {
+          selected = await this.selection.select(
+            request.id, request.query, retrieval.candidates, request.topK
+          );
+        } catch {
+          this.logger.warn(`Factory selection unavailable; using text search: requestId="${request.id}"`);
+          retrieval = await this.benchmarkSearchService.retrieveNaive(request.query);
+          selected = localSelection();
+        }
+      }
       const candidatesById = new Map(retrieval.candidates.map((item) => [item.benchmarkId, item]));
       const resultPayload: RecommendationResultItem[] = selected.map(
         (selection, index) => {

@@ -13,13 +13,14 @@ describe('RecommendationRequestsService', () => {
   const complete = jest.fn();
   const fail = jest.fn();
   const retrieve = jest.fn();
+  const retrieveNaive = jest.fn();
   const select = jest.fn();
   const repository = {
     createPending,
     complete,
     fail,
   } as unknown as IRecommendationRequestsRepository;
-  const search = { retrieve } as unknown as BenchmarkSearchService;
+  const search = { retrieve, retrieveNaive } as unknown as BenchmarkSearchService;
   const service = new RecommendationRequestsService(repository, search, { select } as unknown as FactorySelectionService);
   const request = recommendationRequest();
   const candidates = [
@@ -40,6 +41,7 @@ describe('RecommendationRequestsService', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     createPending.mockResolvedValue(request);
+    retrieveNaive.mockResolvedValue({ candidates, retrievalVersion: 'postgres-substring-v1', durationMs: 1 });
     select.mockResolvedValue([{ benchmarkId: 'hybrid-second', explanation: 'Подходит для медицинских вопросов.' }]);
     retrieve.mockResolvedValue({
       candidates,
@@ -129,11 +131,24 @@ describe('RecommendationRequestsService', () => {
     expect(notification).toEqual(expect.objectContaining({ status: 'failed' }));
   });
 
-  it('does not fall back to search order if Factory fails', async () => {
+  it('uses naive search if Factory is unavailable', async () => {
     select.mockRejectedValue(new Error('Factory selection failed'));
-    fail.mockResolvedValue({ ...request, status: 'failed' });
-    expect(await service.execute(request)).toEqual(expect.objectContaining({ status: 'failed' }));
-    expect(complete).not.toHaveBeenCalled();
+    expect(await service.execute(request)).toEqual(expect.objectContaining({ status: 'completed' }));
+    expect(retrieveNaive).toHaveBeenCalledWith(request.query);
+    expect(complete).toHaveBeenCalledWith(expect.objectContaining({
+      retrievalVersion: 'postgres-substring-v1',
+      resultPayload: [expect.objectContaining({ benchmarkId: 'vector-first', rank: 1 })],
+    }));
+    expect(fail).not.toHaveBeenCalled();
+  });
+
+  it('does not call Factory when retrieval already used naive search', async () => {
+    retrieve.mockResolvedValue(await retrieveNaive());
+    await service.execute(request);
+    expect(select).not.toHaveBeenCalled();
+    expect(complete).toHaveBeenCalledWith(expect.objectContaining({
+      retrievalVersion: 'postgres-substring-v1',
+    }));
   });
 
   it('rejects invalid query and topK before persistence', async () => {

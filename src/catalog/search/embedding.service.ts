@@ -9,8 +9,6 @@ type EmbeddingResponseItem = Readonly<{
   embedding?: unknown;
 }>;
 
-type EmbeddingInputKind = 'query' | 'document';
-
 @Injectable()
 export class EmbeddingService {
   private readonly config: EmbeddingEnvType;
@@ -30,7 +28,7 @@ export class EmbeddingService {
   }
 
   async embedQuery(input: string): Promise<EmbeddingVector> {
-    const [result] = await this.embedMany([input], 'query');
+    const [result] = await this.embedMany([input]);
     if (!result) {
       throw new ServiceUnavailableException(
         'Embedding provider returned no query embedding'
@@ -52,12 +50,11 @@ export class EmbeddingService {
   embedDocuments(
     inputs: readonly string[]
   ): Promise<readonly EmbeddingVector[]> {
-    return this.embedMany(inputs, 'document');
+    return this.embedMany(inputs);
   }
 
   private async embedMany(
-    inputs: readonly string[],
-    kind: EmbeddingInputKind
+    inputs: readonly string[]
   ): Promise<readonly EmbeddingVector[]> {
     if (0 === inputs.length) return [];
 
@@ -77,17 +74,11 @@ export class EmbeddingService {
       }));
     }
 
-    const providerInputs = 'query' === kind && 'openai-compatible' === this.config.provider
-      ? normalizedInputs.map((input) => this.formatQuery(input))
-      : normalizedInputs;
-
     let lastError: unknown;
 
     for (let attempt = 0; attempt <= this.config.maxRetries; attempt += 1) {
       try {
-        return 'gigachat' === this.config.provider
-          ? await this.embedGigaChatInputs(providerInputs)
-          : await this.fetchEmbeddings(providerInputs);
+        return await this.embedGigaChatInputs(normalizedInputs);
       } catch (error: unknown) {
         lastError = error;
         if (attempt === this.config.maxRetries || !this.isRetryable(error)) {
@@ -109,9 +100,7 @@ export class EmbeddingService {
     inputs: readonly string[],
     refreshUnauthorized = true
   ): Promise<readonly EmbeddingVector[]> {
-    const accessToken = 'gigachat' === this.config.provider
-      ? await this.getAccessToken()
-      : this.config.apiKey;
+    const accessToken = await this.getAccessToken();
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), this.config.timeoutMs);
 
@@ -233,8 +222,6 @@ export class EmbeddingService {
     let values: number[];
     if (received.length === this.config.dimensions) {
       values = received;
-    } else if ('openai-compatible' === this.config.provider && received.length === this.config.sourceDimensions) {
-      values = received.slice(0, this.config.dimensions);
     } else {
       throw new Error(
         `embedding[${index}] has ${received.length} dimensions; ` +
@@ -250,10 +237,6 @@ export class EmbeddingService {
     }
 
     return values.map((item) => item / norm);
-  }
-
-  private formatQuery(query: string): string {
-    return `Instruct: ${this.config.queryInstruction}\nQuery: ${query}`;
   }
 
   private async getAccessToken(): Promise<string> {
