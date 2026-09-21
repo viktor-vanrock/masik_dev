@@ -21,9 +21,17 @@ export class FactorySelectionService {
     candidates: readonly RecommendationCandidateSnapshot[],
     topK: number
   ): Promise<SelectedRecommendation[]> {
-    if (0 === candidates.length) return [];
+    if (0 === candidates.length) {
+      this.logger.log(
+        `Recommendation selection without model: requestId="${requestId}", reason="no_candidates", candidates=0`
+      );
+      return [];
+    }
     if ('mock' === this.config.mode) {
-      this.logger.warn(`Explicit local mock selection: requestId="${requestId}"`);
+      this.logger.warn(
+        `Recommendation selection without model: requestId="${requestId}", mode="mock", ` +
+        `reason="agent_mode_mock", candidates=${candidates.length}`
+      );
       return candidates.slice(0, topK).map(({ benchmarkId }) => ({
         benchmarkId, explanation: 'Mock: выбран из кандидатов каталога.',
       }));

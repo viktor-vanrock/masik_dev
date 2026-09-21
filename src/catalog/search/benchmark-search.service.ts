@@ -26,13 +26,15 @@ export class BenchmarkSearchService {
     this.config = configService.getOrThrow<EmbeddingEnvType>('embedding');
   }
 
-  async retrieve(query: string): Promise<BenchmarkRetrievalResult> {
+  async retrieve(query: string, requestId?: string): Promise<BenchmarkRetrievalResult> {
     const normalizedQuery = query.trim();
     if (!normalizedQuery) throw new Error('Retrieval query must not be empty');
 
     const startedAt = Date.now();
+    let fallbackReason: BenchmarkRetrievalResult['fallbackReason'] = 'embedding_failed';
     try {
       const embedding = await this.embeddings.embedQuery(normalizedQuery);
+      fallbackReason = 'hybrid_search_failed';
       const rows = await this.repository.search({
         query: normalizedQuery, embedding: embedding.values,
         embeddingSpecId: this.embeddings.specId,
@@ -42,10 +44,18 @@ export class BenchmarkSearchService {
         return this.result(rows,
           `${this.embeddings.specId}:dim-${embedding.dimensions}:pgvector-fts-ru-en-rrf60-v1`, startedAt);
       }
-    } catch {
-      this.logger.warn('Hybrid retrieval unavailable; using source-table text search');
+      fallbackReason = 'hybrid_search_empty';
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.logger.warn(
+        `Hybrid retrieval failed: requestId=${JSON.stringify(requestId ?? null)}, ` +
+        `reason="${fallbackReason}", error=${JSON.stringify(message)}`
+      );
     }
-    return this.retrieveNaive(normalizedQuery, startedAt);
+    this.logger.warn(
+      `Using source-table text search: requestId=${JSON.stringify(requestId ?? null)}, reason="${fallbackReason}"`
+    );
+    return { ...await this.retrieveNaive(normalizedQuery, startedAt), fallbackReason };
   }
 
   async retrieveNaive(query: string, startedAt = Date.now()): Promise<BenchmarkRetrievalResult> {

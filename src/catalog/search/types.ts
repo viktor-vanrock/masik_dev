@@ -109,6 +109,7 @@ export type BenchmarkRetrievalResult = Readonly<{
   candidates: readonly BenchmarkRetrievalCandidate[];
   retrievalVersion: string;
   durationMs: number;
+  fallbackReason?: 'embedding_failed' | 'hybrid_search_failed' | 'hybrid_search_empty';
 }>;
 
 export type SearchDocumentUpsert = Readonly<{
