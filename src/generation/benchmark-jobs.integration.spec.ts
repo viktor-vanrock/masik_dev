@@ -1,0 +1,113 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { PGlite } from '@electric-sql/pglite';
+import { Prisma } from '@/generated/prisma/client';
+import { PrismaService } from '@/prisma/prisma.service';
+import { BenchmarkJobsService } from './benchmark-jobs.service';
+
+describe('Durable Inventor conversation handoff (PostgreSQL)', () => {
+  let db: PGlite;
+  let service: BenchmarkJobsService;
+  const sessionId = '14a2b43e-8935-4077-a30e-635f708d904f';
+  const brief = { schema_version: '1.0', decision: { type: 'compare_models' },
+    evaluation_target: { type: 'model' }, task_context: { real_world_tasks: 'Налоги' },
+    quality_requirements: {}, taxonomy: {}, test: { output_format: 'mcqa' } };
+  const request = { interview_session_id: sessionId, schema_version: '1.0', brief, num_tasks: 2 };
+
+  beforeAll(async () => {
+    db = new PGlite();
+    await db.exec(`
+      CREATE TYPE "ConversationStatus" AS ENUM ('active', 'completed');
+      CREATE TABLE conversations (id uuid PRIMARY KEY, user_id text NOT NULL,
+        status "ConversationStatus" NOT NULL DEFAULT 'active', intent text NOT NULL DEFAULT 'create_new',
+        updated_at timestamptz NOT NULL DEFAULT now());
+    `);
+    const initial = readFileSync(resolve('prisma/migrations/20260903090000_interviewer_integration_pgvector/migration.sql'), 'utf8');
+    await db.exec(initial.match(/CREATE TABLE benchmark_creator_jobs \([\s\S]*?\n\);/)![0]);
+    for (const name of ['20260915120000_inventor_job_execution', '20260917120000_inventor_progress_version', '20260921150000_restore_conversation_generation']) {
+      await db.exec(readFileSync(resolve('prisma/migrations', name, 'migration.sql'), 'utf8'));
+    }
+    const adapter = (connection: { query: PGlite['query'] }): unknown => ({
+      $queryRaw: async (strings: TemplateStringsArray, ...values: unknown[]) => {
+        const sql = Prisma.sql(strings, ...values);
+        return (await connection.query(sql.text, sql.values)).rows;
+      },
+      $executeRaw: async (strings: TemplateStringsArray, ...values: unknown[]) => {
+        const sql = Prisma.sql(strings, ...values);
+        return (await connection.query(sql.text, sql.values)).affectedRows;
+      },
+      $transaction: (callback: (tx: unknown) => Promise<unknown>) => db.transaction((tx) => callback(adapter(tx))),
+    });
+    service = new BenchmarkJobsService(adapter(db) as PrismaService);
+  }, 60_000);
+  afterAll(async () => { await db?.close(); });
+  beforeEach(async () => {
+    await db.exec('DELETE FROM benchmark_creator_jobs; DELETE FROM conversations;');
+    await db.query('INSERT INTO conversations(id,user_id) VALUES ($1,$2)', [sessionId, 'owner']);
+  });
+
+  it('submits once, survives reconnect and completes the conversation with real worker result shape', async () => {
+    expect(await service.getForOwner(sessionId, 'owner')).toMatchObject({ status: 'none', jobId: null, examples: [] });
+    const accepted = await service.accept(request);
+    expect(await service.accept(request)).toEqual(accepted);
+    expect(await service.getBySession(sessionId)).toEqual({ job: {
+      creator_job_id: accepted.creator_job_id, status: 'accepted', num_tasks: 2,
+    } });
+    await expect(service.accept({ ...request, num_tasks: 3 })).rejects.toMatchObject({ status: 409 });
+    expect((await db.query('SELECT status FROM conversations')).rows).toEqual([{ status: 'generating' }]);
+    expect(await service.getForOwner(sessionId, 'owner')).toMatchObject({ status: 'queued' });
+    const job = (await service.claim()).job;
+    expect(job).toMatchObject({ num_tasks: 2, brief, attempt: 1, interview_session_id: sessionId });
+    expect(await service.claim()).toEqual({ job: null });
+    await service.heartbeat(String(job.job_id), { lease_token: job.lease_token, progress_version: 2,
+      progress: { phase: 'generating', completed_generations: 2, total_generations: 3 } });
+    await service.heartbeat(String(job.job_id), { lease_token: job.lease_token, progress_version: 1,
+      progress: { phase: 'starting', completed_generations: 0, total_generations: 3 } });
+    expect(await service.getForOwner(sessionId, 'owner')).toMatchObject({ status: 'running',
+      progress: { phase: 'generating', completedGenerations: 2, totalGenerations: 3 } });
+    const examples = [{ input: 'Вопрос 1', output: 'A' }, { input: 'Вопрос 2', output: 'B' }];
+    const result = { status: 'succeeded', source: 'evolution', examples, config: { private: true } };
+    await service.complete(String(job.job_id), { lease_token: job.lease_token, result });
+    await service.complete(String(job.job_id), { lease_token: job.lease_token, result });
+    expect(await service.getForOwner(sessionId, 'owner')).toEqual({
+      jobId: job.job_id, status: 'succeeded',
+      progress: { phase: 'finished', completedGenerations: 2, totalGenerations: 3 }, examples, error: null,
+    });
+    expect((await db.query('SELECT status FROM conversations')).rows).toEqual([{ status: 'completed' }]);
+  });
+
+  it('authorizes owners and denies stale workers after reclaim and retry', async () => {
+    await expect(service.getForOwner(sessionId, 'someone-else')).rejects.toMatchObject({ status: 404 });
+    await expect(service.retryForOwner(sessionId, 'someone-else')).rejects.toMatchObject({ status: 404 });
+    await service.accept(request);
+    const first = (await service.claim()).job;
+    await db.exec('UPDATE benchmark_creator_jobs SET lease_expires_at = now() - interval \'1 second\'');
+    const second = (await service.claim()).job;
+    expect(second.attempt).toBe(2);
+    expect(second.lease_token).not.toBe(first.lease_token);
+    await expect(service.heartbeat(String(first.job_id), { lease_token: first.lease_token, progress: {} }))
+      .rejects.toMatchObject({ status: 409 });
+    await service.fail(String(second.job_id), { lease_token: second.lease_token, error: { code: 'generation_failed' } });
+    expect(await service.getForOwner(sessionId, 'owner')).toMatchObject({ status: 'failed', error: { code: 'generation_failed' } });
+    const retried = await service.retryForOwner(sessionId, 'owner');
+    expect(retried.status).toBe('queued');
+    expect(retried.jobId).not.toBe(first.job_id);
+    expect((await service.claim()).job).toMatchObject({ attempt: 1, num_tasks: 2 });
+    await expect(service.retryForOwner(sessionId, 'owner')).rejects.toMatchObject({ status: 409 });
+  });
+
+  it('marks expired attempts exhausted without claiming them again', async () => {
+    await service.accept(request);
+    await db.exec('UPDATE benchmark_creator_jobs SET status = \'running\', attempt = 3, lease_expires_at = now() - interval \'1 second\'');
+    expect(await service.claim()).toEqual({ job: null });
+    expect(await service.getForOwner(sessionId, 'owner')).toMatchObject({ status: 'failed', error: { code: 'attempts_exhausted' } });
+  });
+
+  it('rejects old summaries and requests not attached to a creation conversation', async () => {
+    for (const change of [{ schema_version: '2.0' }, { brief: { label: 'Summary' } }, { num_tasks: 0 }, { num_tasks: 101 }, { num_tasks: '2' }]) {
+      await expect(service.accept({ ...request, ...change })).rejects.toMatchObject({ status: 422 });
+    }
+    await db.exec('UPDATE conversations SET intent = \'find_existing\'');
+    await expect(service.accept(request)).rejects.toMatchObject({ status: 404 });
+  });
+});

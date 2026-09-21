@@ -16,6 +16,8 @@ async function bootstrap() {
 
   app.set('query parser', 'extended');
   app.setGlobalPrefix('api');
+  // Validated Inventor batches may exceed Express' 100 KiB default.
+  app.useBodyParser('json', { limit: '7mb' });
 
   app.useGlobalPipes(new ValidationPipe({
     whitelist: true,

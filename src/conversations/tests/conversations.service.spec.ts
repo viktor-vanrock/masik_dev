@@ -175,6 +175,80 @@ describe('ConversationsService recommendation/interviewer boundary', () => {
     expect(repository.updateStatus).not.toHaveBeenCalled();
     expect(agent.close).not.toHaveBeenCalled();
   });
+
+  it('does not restart the interview while a durable generation job is running', async () => {
+    const conversation = conversationRecord({ intent: ConversationIntent.create_new,
+      status: ConversationStatus.generating });
+    repository.findById.mockResolvedValue(conversation);
+    await service.startChat({ userId: conversation.userId, conversationId: conversation.id, onAgent: jest.fn() });
+    expect(agent.connect).not.toHaveBeenCalled();
+    await expect(service.sendUserMessage({ userId: conversation.userId,
+      conversationId: conversation.id, kind: 'text', value: 'Еще ответ', onAgent: jest.fn() }))
+      .rejects.toThrow('cannot accept messages');
+  });
+
+  it('persists generation handoff without marking the conversation completed', async () => {
+    const conversation = conversationRecord({ intent: ConversationIntent.create_new });
+    repository.findById.mockResolvedValue(conversation);
+    repository.findByIdWithMessages.mockResolvedValue({ ...conversation, messages: [], recommendationRequests: [] });
+    repository.createMessage.mockResolvedValue({ id: 'saved' });
+    const onAgent = jest.fn();
+    await service.startChat({ userId: conversation.userId, conversationId: conversation.id, onAgent });
+    const payload = { type: 'result', isFinal: false, content: {
+      kind: 'result', label: 'Бриф готов', status: 'generating',
+      generationJobId: 'a1111111-1111-4111-8111-111111111111',
+    } };
+    agent.onMessage.mock.calls[0][1](payload);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(repository.createMessage).toHaveBeenCalledWith(expect.objectContaining({
+      kind: MessageKind.result, options: { status: 'generating', generationJobId: payload.content.generationJobId },
+    }));
+    expect(repository.updateStatus).not.toHaveBeenCalled();
+    expect(agent.close).not.toHaveBeenCalled();
+    expect(onAgent).toHaveBeenCalledWith({ ...payload, id: 'saved' });
+    expect(agent.send).toHaveBeenCalledWith(conversation.id, expect.objectContaining({ conversationId: conversation.id }));
+  });
+
+  it('rebinds a reconnecting browser without resetting the active model session', async () => {
+    const conversation = conversationRecord({ intent: ConversationIntent.create_new });
+    repository.findById.mockResolvedValue(conversation);
+    repository.findByIdWithMessages.mockResolvedValue({ ...conversation, messages: [], recommendationRequests: [] });
+    for (let i = 0; i < 2; i++) {
+      await service.startChat({ userId: conversation.userId, conversationId: conversation.id, onAgent: jest.fn() });
+    }
+    expect(agent.connect).toHaveBeenCalledTimes(1);
+    expect(agent.send).toHaveBeenCalledTimes(1);
+    expect(agent.onMessage).toHaveBeenCalledTimes(2);
+  });
+
+  it('persists collected requirements separately from choices and restores them after a backend session restart', async () => {
+    const conversation = conversationRecord({ intent: ConversationIntent.create_new });
+    repository.findById.mockResolvedValue(conversation);
+    repository.findByIdWithMessages.mockResolvedValue({ ...conversation, messages: [], recommendationRequests: [] });
+    const state = { goal: 'Сравнить модели', domain: 'Математика', num_tasks: '2' };
+    const options = [{ id: 'mcqa', label: 'Четыре варианта ответа' }];
+    const payload = { type: 'question', isFinal: false, content: {
+      kind: 'question', label: 'Какой формат ответа?', questionKey: 'output_format', interviewState: state, options,
+    } };
+    const saved = { id: 'saved-question', conversationId: conversation.id, role: MessageRole.agent,
+      kind: MessageKind.question, content: payload.content.label, optionId: 'output_format',
+      options, interviewState: state, createdAt: new Date() };
+    repository.createMessage.mockResolvedValueOnce(saved);
+    await service.startChat({ userId: conversation.userId, conversationId: conversation.id, onAgent: jest.fn() });
+    agent.onMessage.mock.calls[0][1](payload);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(repository.createMessage).toHaveBeenCalledWith(expect.objectContaining({
+      interviewState: state, options, optionId: 'output_format',
+    }));
+    await service.onModuleDestroy();
+    service = new ConversationsService(repository as unknown as IConversationsRepository, agent,
+      recommendationRequests, hypotheses);
+    repository.findByIdWithMessages.mockResolvedValue({ ...conversation, messages: [saved], recommendationRequests: [] });
+    await service.startChat({ userId: conversation.userId, conversationId: conversation.id, onAgent: jest.fn() });
+    expect(agent.send).toHaveBeenLastCalledWith(conversation.id, expect.objectContaining({
+      history: [{ role: 'agent', content: payload.content }],
+    }));
+  });
 });
 
 function conversationRecord(

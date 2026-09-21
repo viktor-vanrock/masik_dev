@@ -62,6 +62,7 @@ export class AgentMockService implements IAgentService {
       );
       return;
     }
+    session.emitter.removeAllListeners('message');
     session.emitter.on('message', callback);
   }
 

@@ -83,6 +83,7 @@ export class ConversationsRepository implements IConversationsRepository {
         kind: data.kind,
         content: data.content,
         optionId: data.optionId ?? null,
+        interviewState: data.interviewState ?? Prisma.DbNull,
         options:
           data.options === undefined || null === data.options
             ? Prisma.JsonNull

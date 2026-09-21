@@ -1,6 +1,7 @@
 enum ConversationStatus {
   active
   awaiting_choice
+  generating
   completed
   abandoned
 }
@@ -54,6 +55,7 @@ model Message {
   content  String  @db.Text
   optionId String? @map("option_id") @db.VarChar(255)
   options  Json?   @db.JsonB
+  interviewState Json? @map("interview_state") @db.JsonB
 
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
 
