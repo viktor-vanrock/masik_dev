@@ -92,6 +92,8 @@ export function assertEnvConfig(configService: ConfigService): void {
       ['GIGACHAT_BASE_URL', embedding.baseUrl],
       ['GIGACHAT_AUTH_URL', embedding.authUrl],
     ]) {
+      // Missing model configuration keeps source-table text fallback available.
+      if (!value) continue;
       try {
         if ('https:' !== new URL(value ?? '').protocol) throw new Error('unsupported protocol');
       } catch {

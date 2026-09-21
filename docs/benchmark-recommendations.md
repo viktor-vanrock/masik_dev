@@ -112,11 +112,12 @@ Vault скрипт закрепляет `NODE_ENV=production` и `AGENT_MODE=ws`
 Эмбеддер всегда использует GigaChat из конфига, независимо от старых переменных Vault.
 `GIGACHAT_CREDENTIALS` и `THIRD_PARTY_API_KEY` загружаются из Vault/окружения.
 Встроенных ключей нет. `THIRD_PARTY_API_KEY` обязателен для запуска.
-Для GigaChat при запуске проверяются HTTPS-адреса `GIGACHAT_BASE_URL` и
+Для GigaChat адреса берутся только из env/Vault, без встроенных значений.
+При запуске проверяются заданные HTTPS-адреса `GIGACHAT_BASE_URL` и
 `GIGACHAT_AUTH_URL`. Адрес эмбеддингов получается из `GIGACHAT_BASE_URL` добавлением
 `/embeddings`; `EMBEDDING_URL` его не переопределяет.
 OpenAI-совместимый путь эмбеддингов удалён. `EMBEDDING_URL` не читается и не проверяется.
-Отсутствие GigaChat credentials или недоступность сервисов включает простой поиск
+Отсутствие адресов или credentials GigaChat либо недоступность сервисов включает простой поиск
 после ошибки вызова. Проверка формата URL не обращается к сети; TLS при запросе проверяется.
 `THIRD_PARTY_API_KEY` должен совпадать с `SERVICE_AUTH_TOKEN` Factory; это отдельный
 межсервисный токен, не ключ GigaChat или Qwen. Factory требует `CLASSIFIER_API_KEY`

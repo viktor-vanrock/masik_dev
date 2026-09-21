@@ -9,10 +9,12 @@ describe('Real model runtime configuration', () => {
     process.env = {
       ...original,
       GIGACHAT_CREDENTIALS: 'vault-gigachat',
+      GIGACHAT_BASE_URL: 'https://gigachat.test/api/v1',
+      GIGACHAT_AUTH_URL: 'https://auth.test/oauth',
       THIRD_PARTY_API_KEY: 'vault-service',
     };
     for (const key of ['NODE_ENV', 'AGENT_MODE', 'EMBEDDING_PROVIDER',
-      'EMBEDDING_URL', 'GIGACHAT_BASE_URL', 'GIGACHAT_AUTH_URL']) delete process.env[key];
+      'EMBEDDING_URL']) delete process.env[key];
   });
   afterEach(() => { process.env = original; });
 
@@ -57,7 +59,7 @@ describe('Real model runtime configuration', () => {
     'ignores legacy EMBEDDING_URL for GigaChat: %s', (url) => {
       process.env.EMBEDDING_URL = url;
       delete process.env.GIGACHAT_CREDENTIALS;
-      expect(embeddingConfig().url).toBe('https://gigachat.devices.sberbank.ru/api/v1/embeddings');
+      expect(embeddingConfig().url).toBe('https://gigachat.test/api/v1/embeddings');
       expect(() => assertEnvConfig(resolvedRuntimeConfig())).not.toThrow();
     }
   );
@@ -75,6 +77,16 @@ describe('Real model runtime configuration', () => {
     process.env.GIGACHAT_BASE_URL = 'https://gigachat.test/api/v1/';
     process.env.EMBEDDING_URL = 'http://legacy.test/embeddings';
     expect(embeddingConfig().url).toBe('https://gigachat.test/api/v1/embeddings');
+  });
+
+  it('has no embedded URLs or token and allows text fallback without model settings', () => {
+    delete process.env.GIGACHAT_BASE_URL;
+    delete process.env.GIGACHAT_AUTH_URL;
+    delete process.env.GIGACHAT_CREDENTIALS;
+    expect(embeddingConfig()).toEqual(expect.objectContaining({
+      url: '', baseUrl: '', authUrl: '', credentials: '',
+    }));
+    expect(() => assertEnvConfig(resolvedRuntimeConfig())).not.toThrow();
   });
 
   it('ignores all retired search variables, including stale model and dimensions', () => {
