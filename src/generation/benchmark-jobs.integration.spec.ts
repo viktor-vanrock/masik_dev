@@ -1,6 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
+import { PrismaPg } from '@prisma/adapter-pg';
+import { Pool } from 'pg';
 import { Prisma } from '@/generated/prisma/client';
 import { PrismaService } from '@/prisma/prisma.service';
 import { BenchmarkJobsService } from './benchmark-jobs.service';
@@ -8,6 +10,8 @@ import { BenchmarkJobsService } from './benchmark-jobs.service';
 describe('Durable Inventor conversation handoff (PostgreSQL)', () => {
   let db: PGlite;
   let service: BenchmarkJobsService;
+  let pool: Pool;
+  let driver: Awaited<ReturnType<PrismaPg['connect']>>;
   const sessionId = '14a2b43e-8935-4077-a30e-635f708d904f';
   const brief = { schema_version: '1.0', decision: { type: 'compare_models' },
     evaluation_target: { type: 'model' }, task_context: { real_world_tasks: 'Налоги' },
@@ -16,6 +20,9 @@ describe('Durable Inventor conversation handoff (PostgreSQL)', () => {
 
   beforeAll(async () => {
     db = new PGlite();
+    pool = new Pool();
+    const transport = jest.spyOn(pool, 'query');
+    driver = await new PrismaPg(pool).connect();
     await db.exec(`
       CREATE TYPE "ConversationStatus" AS ENUM ('active', 'completed');
       CREATE TABLE conversations (id uuid PRIMARY KEY, user_id text NOT NULL,
@@ -30,17 +37,37 @@ describe('Durable Inventor conversation handoff (PostgreSQL)', () => {
     const adapter = (connection: { query: PGlite['query'] }): unknown => ({
       $queryRaw: async (strings: TemplateStringsArray, ...values: unknown[]) => {
         const sql = Prisma.sql(strings, ...values);
-        return (await connection.query(sql.text, sql.values)).rows;
+        const result = await connection.query<Record<string, unknown>>(sql.text, sql.values);
+        // Keep the production driver's type checks: PGlite alone accepts void,
+        // whereas PrismaPg rejects it before the job can be persisted.
+        transport.mockResolvedValueOnce({
+          fields: result.fields.map((field) => ({ name: field.name, dataTypeID: field.dataTypeID })),
+          rows: result.rows.map((row) => result.fields.map((field) => row[field.name])),
+          rowCount: result.affectedRows,
+        } as never);
+        await driver.queryRaw({ sql: sql.text, args: [], argTypes: [] });
+        return result.rows;
       },
       $executeRaw: async (strings: TemplateStringsArray, ...values: unknown[]) => {
         const sql = Prisma.sql(strings, ...values);
-        return (await connection.query(sql.text, sql.values)).affectedRows;
+        const result = await connection.query<Record<string, unknown>>(sql.text, sql.values);
+        transport.mockResolvedValueOnce({
+          fields: result.fields.map((field) => ({ name: field.name, dataTypeID: field.dataTypeID })),
+          rows: result.rows.map((row) => result.fields.map((field) => row[field.name])),
+          rowCount: result.affectedRows,
+        } as never);
+        return driver.executeRaw({ sql: sql.text, args: [], argTypes: [] });
       },
       $transaction: (callback: (tx: unknown) => Promise<unknown>) => db.transaction((tx) => callback(adapter(tx))),
     });
     service = new BenchmarkJobsService(adapter(db) as PrismaService);
   }, 60_000);
-  afterAll(async () => { await db?.close(); });
+  afterAll(async () => {
+    await driver?.dispose();
+    await pool?.end();
+    await db?.close();
+    jest.restoreAllMocks();
+  });
   beforeEach(async () => {
     await db.exec('DELETE FROM benchmark_creator_jobs; DELETE FROM conversations;');
     await db.query('INSERT INTO conversations(id,user_id) VALUES ($1,$2)', [sessionId, 'owner']);

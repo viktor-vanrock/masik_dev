@@ -247,7 +247,9 @@ export class BenchmarkJobsService {
     try {
       return await this.prisma.$transaction(
         async (tx) => {
-          await tx.$queryRaw`
+          // The lock returns PostgreSQL void, which Prisma cannot deserialize.
+          // Execute it for its side effect within this transaction.
+          await tx.$executeRaw`
             SELECT pg_advisory_xact_lock(
               hashtextextended(${request.interview_session_id}, 0)
             )
