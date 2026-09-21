@@ -1,3 +1,4 @@
+import { Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { FactorySelectionService } from '../factory-selection.service';
 
@@ -36,9 +37,25 @@ describe('Factory candidate selection', () => {
   });
 
   it('skips calls for an empty index, but surfaces Factory outages', async () => {
+    const log = jest.spyOn(Logger.prototype, 'log').mockImplementation(() => {});
     expect(await service.select('request', 'query', [], 1)).toEqual([]);
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('requestId="request", reason="no_candidates"'));
+    log.mockRestore();
     expect(fetchMock).not.toHaveBeenCalled();
     fetchMock.mockResolvedValue({ ok: false, status: 503 });
     await expect(service.select('request', 'query', candidates, 1)).rejects.toThrow('HTTP 503');
+  });
+
+  it('logs explicit mock selection without calling the model', async () => {
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
+    const mockService = new FactorySelectionService({
+      getOrThrow: () => ({ mode: 'mock' }),
+    } as unknown as ConfigService);
+    expect(await mockService.select('mock-request', 'русский', candidates, 1)).toHaveLength(1);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining(
+      'requestId="mock-request", mode="mock", reason="agent_mode_mock"'
+    ));
+    warn.mockRestore();
   });
 });

@@ -1,3 +1,4 @@
+import { Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { BenchmarkSearchDocumentBuilder } from '../benchmark-search-document.builder';
 import { BenchmarkSearchRepository } from '../benchmark-search.repository';
@@ -26,14 +27,25 @@ describe('Search without model dependencies', () => {
     searchNaive.mockResolvedValue([row]);
   });
 
-  it.each(['embedding', 'vector', 'empty-index'])('falls back on %s', async (failure) => {
+  it.each([
+    ['embedding', 'embedding_failed', 'unavailable'],
+    ['vector', 'hybrid_search_failed', 'vector unavailable'],
+    ['empty-index', 'hybrid_search_empty', null],
+  ])('falls back on %s', async (failure, reason, errorMessage) => {
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
     if ('embedding' === failure) embedQuery.mockRejectedValue(new Error('unavailable'));
     if ('vector' === failure) search.mockRejectedValue(new Error('vector unavailable'));
     if ('empty-index' === failure) search.mockResolvedValue([]);
-    const result = await service.retrieve(' русский язык ');
+    const result = await service.retrieve(' русский язык ', 'request-id');
     expect(searchNaive).toHaveBeenCalledWith('русский язык', 20);
     expect(result.retrievalVersion).toBe('postgres-substring-v1');
     expect(result.candidates[0].benchmarkId).toBe('ru');
+    expect(result.fallbackReason).toBe(reason);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining(`requestId="request-id", reason="${reason}"`));
+    if (errorMessage) {
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining(`error="${errorMessage}"`));
+    }
+    warn.mockRestore();
   });
 
   it('uses hybrid results when available', async () => {

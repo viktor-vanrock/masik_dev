@@ -1,4 +1,4 @@
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, Logger } from '@nestjs/common';
 import { BenchmarkSearchService } from '@/catalog/search/benchmark-search.service';
 import {
   RecommendationRequest,
@@ -23,6 +23,7 @@ describe('RecommendationRequestsService', () => {
   const search = { retrieve, retrieveNaive } as unknown as BenchmarkSearchService;
   const service = new RecommendationRequestsService(repository, search, { select } as unknown as FactorySelectionService);
   const request = recommendationRequest();
+  let warn: jest.SpyInstance;
   const candidates = [
     {
       benchmarkId: 'vector-first',
@@ -40,6 +41,7 @@ describe('RecommendationRequestsService', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
     createPending.mockResolvedValue(request);
     retrieveNaive.mockResolvedValue({ candidates, retrievalVersion: 'postgres-substring-v1', durationMs: 1 });
     select.mockResolvedValue([{ benchmarkId: 'hybrid-second', explanation: 'Подходит для медицинских вопросов.' }]);
@@ -63,6 +65,8 @@ describe('RecommendationRequestsService', () => {
     });
   });
 
+  afterEach(() => jest.restoreAllMocks());
+
   it('persists a normalized pending request before model calls', async () => {
     await service.createPending({
       conversationId: 'conversation-id',
@@ -81,7 +85,7 @@ describe('RecommendationRequestsService', () => {
   it('uses Factory selection instead of the first search hit and persists the explanation', async () => {
     const notification = await service.execute(request);
 
-    expect(retrieve).toHaveBeenCalledWith(request.query);
+    expect(retrieve).toHaveBeenCalledWith(request.query, request.id);
     expect(select).toHaveBeenCalledWith(request.id, request.query, candidates, request.topK);
     expect(complete).toHaveBeenCalledWith({
       id: request.id,
@@ -140,12 +144,18 @@ describe('RecommendationRequestsService', () => {
       resultPayload: [expect.objectContaining({ benchmarkId: 'vector-first', rank: 1 })],
     }));
     expect(fail).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining(
+      `requestId="${request.id}", mode="text_search", reason="factory_selection_failed", error="Factory selection failed"`
+    ));
   });
 
   it('does not call Factory when retrieval already used naive search', async () => {
-    retrieve.mockResolvedValue(await retrieveNaive());
+    retrieve.mockResolvedValue({ ...await retrieveNaive(), fallbackReason: 'hybrid_search_empty' });
     await service.execute(request);
     expect(select).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining(
+      `requestId="${request.id}", mode="text_search", reason="hybrid_search_empty"`
+    ));
     expect(complete).toHaveBeenCalledWith(expect.objectContaining({
       retrievalVersion: 'postgres-substring-v1',
     }));

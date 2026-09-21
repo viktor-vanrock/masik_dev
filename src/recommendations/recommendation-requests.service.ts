@@ -55,21 +55,29 @@ export class RecommendationRequestsService {
   ): Promise<RecommendationResultNotification> {
     try {
       let retrieval = await this.benchmarkSearchService.retrieve(
-        request.query
+        request.query, request.id
       );
       let selected: SelectedRecommendation[];
       const localSelection = () => retrieval.candidates.slice(0, request.topK).map(
         ({ benchmarkId }) => ({ benchmarkId, explanation: 'Найдено по текстовому совпадению в каталоге.' })
       );
       if ('postgres-substring-v1' === retrieval.retrievalVersion) {
+        this.logger.warn(
+          `Recommendation selection without model: requestId="${request.id}", mode="text_search", ` +
+          `reason="${retrieval.fallbackReason ?? 'text_search_retrieval'}", candidates=${retrieval.candidates.length}`
+        );
         selected = localSelection();
       } else {
         try {
           selected = await this.selection.select(
             request.id, request.query, retrieval.candidates, request.topK
           );
-        } catch {
-          this.logger.warn(`Factory selection unavailable; using text search: requestId="${request.id}"`);
+        } catch (error: unknown) {
+          const message = error instanceof Error ? error.message : String(error);
+          this.logger.warn(
+            `Recommendation selection without model: requestId="${request.id}", mode="text_search", ` +
+            `reason="factory_selection_failed", error=${JSON.stringify(message)}`
+          );
           retrieval = await this.benchmarkSearchService.retrieveNaive(request.query);
           selected = localSelection();
         }
