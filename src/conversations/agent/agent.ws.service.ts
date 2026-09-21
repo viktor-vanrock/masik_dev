@@ -107,6 +107,9 @@ implements IAgentService, OnModuleInit, OnModuleDestroy {
       );
       return;
     }
+    // One consumer persists each response. Reconnecting the browser replaces
+    // its callback instead of persisting the same response multiple times.
+    session.emitter.removeAllListeners('message');
     session.emitter.on('message', callback);
   }
 
@@ -409,14 +412,27 @@ implements IAgentService, OnModuleInit, OnModuleDestroy {
     const obj = value as { type?: unknown; content?: unknown; isFinal?: unknown };
     if (typeof obj.isFinal !== 'boolean') return false;
     if (!obj.content || typeof obj.content !== 'object') return false;
-    const content = obj.content as { kind?: unknown; label?: unknown; message?: unknown; status?: unknown };
+    const content = obj.content as {
+      kind?: unknown; label?: unknown; message?: unknown; status?: unknown;
+      generationJobId?: unknown; questionKey?: unknown;
+      interviewState?: unknown;
+    };
     if (obj.type === AgentMessageType.Error) {
       return obj.isFinal && 'string' === typeof content.message;
     }
     if (typeof content.label !== 'string' || !content.label.trim()) return false;
+    if (content.questionKey !== undefined && (typeof content.questionKey !== 'string' ||
+        !content.questionKey.trim() || content.questionKey.length > 255)) return false;
+    if (content.interviewState !== undefined && (
+      !content.interviewState || typeof content.interviewState !== 'object' || Array.isArray(content.interviewState) ||
+      Object.values(content.interviewState).some((value) => typeof value !== 'string')
+    )) return false;
     return (obj.type === AgentMessageType.Question && 'question' === content.kind) ||
       (obj.type === AgentMessageType.Result && 'result' === content.kind &&
-       ('done' === content.status || 'finished' === content.status));
+       ('done' === content.status || 'finished' === content.status ||
+        ('generating' === content.status && !obj.isFinal &&
+         'string' === typeof content.generationJobId &&
+         /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(content.generationJobId))));
   }
 
   private rememberUserMessage(session: SessionState, payload: AgentOutgoingPayload): void {

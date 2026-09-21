@@ -169,17 +169,21 @@ export class ConversationsService implements OnModuleDestroy {
 
     if (
       conversation.status === ConversationStatus.awaiting_choice ||
+      conversation.status === ConversationStatus.generating ||
       conversation.status === ConversationStatus.completed ||
       ConversationIntent.create_new !== conversation.intent
     ) {
       return conversationId;
     }
 
+    const wasActive = this.activeSessions.has(conversationId);
     this.openSession(conversationId, params.onAgent, params.onHypotheses);
+    if (wasActive) return conversationId;
 
     const history = await this.buildHistory(conversationId);
     const initPayload: AgentInitPayload = {
       type: 'init',
+      conversationId,
       intent: conversation.intent,
       history,
     };
@@ -222,6 +226,7 @@ export class ConversationsService implements OnModuleDestroy {
       const history = await this.buildHistory(params.conversationId);
       this.agent.send(params.conversationId, {
         type: 'init',
+        conversationId: params.conversationId,
         intent: conversation.intent,
         history,
       });
@@ -316,6 +321,7 @@ export class ConversationsService implements OnModuleDestroy {
 
     const initPayload: AgentInitPayload = {
       type: 'init',
+      conversationId: params.conversationId,
       intent: conversation.intent,
       history,
     };
@@ -356,6 +362,9 @@ export class ConversationsService implements OnModuleDestroy {
         `Conversation "${params.conversationId}" is already completed`
       );
     }
+    if (ConversationStatus.generating === conversation.status) {
+      return;
+    }
 
     if (params.rejectedBenchmarkId) {
       await this.repository.createMessage({
@@ -389,6 +398,7 @@ export class ConversationsService implements OnModuleDestroy {
     const history = await this.buildHistory(params.conversationId);
     this.agent.send(params.conversationId, {
       type: 'init',
+      conversationId: params.conversationId,
       intent: ConversationIntent.create_new,
       history,
     });
@@ -451,8 +461,9 @@ export class ConversationsService implements OnModuleDestroy {
           role: MessageRole.agent,
           kind: MessageKind.question,
           content: payload.content.label,
-          optionId: null,
+          optionId: payload.content.questionKey ?? null,
           options: payload.content.options ?? null,
+          interviewState: payload.content.interviewState ?? null,
         });
 
         onAgent({ ...payload, id: saved.id });
@@ -473,15 +484,18 @@ export class ConversationsService implements OnModuleDestroy {
               ? { benchmarkId: payload.content.benchmarkId }
               : {}),
             status: payload.content.status,
+            ...(payload.content.generationJobId
+              ? { generationJobId: payload.content.generationJobId }
+              : {}),
           },
         });
 
-        await this.repository.updateStatus(
-          conversationId,
-          ConversationStatus.completed
-        );
+        const generating = 'generating' === payload.content.status;
+        if (!generating) {
+          await this.repository.updateStatus(conversationId, ConversationStatus.completed);
+        }
         onAgent({ ...payload, id: saved.id });
-        this.closeSession(conversationId);
+        if (!generating) this.closeSession(conversationId);
       } else if (AgentMessageType.Hypotheses === payload.type) {
         const saved = await this.repository.createMessage({
           conversationId,
@@ -572,6 +586,7 @@ export class ConversationsService implements OnModuleDestroy {
       const opts = (m.options ?? {}) as {
         benchmarkId?: string;
         status?: AgentResultContent['status'];
+        generationJobId?: string;
       };
 
       if (!opts.status) {
@@ -586,6 +601,7 @@ export class ConversationsService implements OnModuleDestroy {
           kind: MessageKind.result,
           label: m.content,
           ...(opts.benchmarkId ? { benchmarkId: opts.benchmarkId } : {}),
+          ...(opts.generationJobId ? { generationJobId: opts.generationJobId } : {}),
           status: opts.status ?? 'done',
         },
       };
@@ -600,6 +616,9 @@ export class ConversationsService implements OnModuleDestroy {
       const content: AgentQuestionContent = {
         kind: MessageKind.question,
         label: m.content,
+        ...(m.optionId ? { questionKey: m.optionId } : {}),
+        ...(m.interviewState && 'object' === typeof m.interviewState && !Array.isArray(m.interviewState)
+          ? { interviewState: m.interviewState as Record<string, string> } : {}),
         ...(options ? { options } : {}),
       };
 

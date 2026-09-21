@@ -92,6 +92,56 @@ describe('AgentWsService reconnect context', () => {
     ]);
     expect(init.history).toEqual([]);
   });
+
+  it('replaces the disconnected browser callback and retains generation handoff history', () => {
+    const service = new AgentWsService({} as ConfigService);
+    const testable = service as unknown as TestableAgentWsService;
+    testable.sessions.set(conversationId, session({ send: jest.fn() }, { lastInit: init }));
+    const previous = jest.fn();
+    const current = jest.fn();
+    service.onMessage(conversationId, previous);
+    service.onMessage(conversationId, current);
+    const payload = { type: 'result', isFinal: false, content: {
+      kind: 'result', label: 'Бриф готов. Запускаю генерацию.', status: 'generating',
+      generationJobId: 'a1111111-1111-4111-8111-111111111111',
+    } };
+    testable.onSocketMessage(conversationId, Buffer.from(JSON.stringify(payload)));
+    expect(previous).not.toHaveBeenCalled();
+    expect(current).toHaveBeenCalledTimes(1);
+    expect(current).toHaveBeenCalledWith(payload);
+    expect(testable.sessions.get(conversationId)?.lastInit?.history).toEqual([
+      { role: 'agent', content: payload.content },
+    ]);
+  });
+
+  it('replays collected requirements when the Factory websocket reconnects', () => {
+    const service = new AgentWsService({} as ConfigService);
+    const testable = service as unknown as TestableAgentWsService;
+    const socket = { send: jest.fn() };
+    jest.spyOn(testable, 'startHeartbeat').mockImplementation(() => undefined);
+    testable.sessions.set(conversationId, session(socket, { openedOnce: true, lastInit: init }));
+    const payload = { type: 'question', isFinal: false, content: {
+      kind: 'question', label: 'Какой формат ответа?', questionKey: 'output_format',
+      interviewState: { goal: 'Сравнить модели', domain: 'Математика', num_tasks: '2' },
+    } };
+    testable.onSocketMessage(conversationId, Buffer.from(JSON.stringify(payload)));
+    testable.onSocketOpen(conversationId);
+    expect(JSON.parse(socket.send.mock.calls[0][0]).history).toEqual([
+      { role: 'agent', content: payload.content },
+    ]);
+  });
+
+  it.each([[], 'state', { goal: null }, { num_tasks: 2 }])('rejects malformed interviewState %j', (interviewState) => {
+    const service = new AgentWsService({} as ConfigService);
+    const testable = service as unknown as TestableAgentWsService;
+    testable.sessions.set(conversationId, session({ send: jest.fn() }, { lastInit: init }));
+    const received = jest.fn();
+    service.onMessage(conversationId, received);
+    testable.onSocketMessage(conversationId, Buffer.from(JSON.stringify({ type: 'question', isFinal: false,
+      content: { kind: 'question', label: 'Формат?', interviewState } })));
+    expect(received).not.toHaveBeenCalled();
+    expect(testable.sessions.get(conversationId)?.lastInit?.history).toEqual([]);
+  });
 });
 
 function session(

@@ -53,6 +53,8 @@ export type AgentMessageOption = {
 export type AgentQuestionContent = {
   kind: 'question';
   label: string;
+  questionKey?: string;
+  interviewState?: Record<string, string>;
   options?: AgentMessageOption[] | null;
 };
 
@@ -64,7 +66,8 @@ export type AgentResultContent = {
    * Catalogue. Для текстового ТЗ/черновика фиктивный ID не нужен.
    */
   benchmarkId?: string;
-  status: 'finished' | 'done';
+  status: 'finished' | 'done' | 'generating';
+  generationJobId?: string;
 };
 
 export type AgentHypothesesContent = {
@@ -91,6 +94,7 @@ export type HistoryEntry =
 
 export type AgentInitPayload = {
   type: 'init';
+  conversationId?: string;
   intent: 'find_existing' | 'create_new' | null;
   history: HistoryEntry[];
 };

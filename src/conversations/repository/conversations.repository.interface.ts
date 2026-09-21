@@ -17,6 +17,7 @@ export type CreateMessageInput = {
   content: string;
   optionId?: string | null;
   options?: Prisma.InputJsonValue | null;
+  interviewState?: Record<string, string> | null;
 };
 
 export abstract class IConversationsRepository {

@@ -16,6 +16,7 @@ import dbConfig from '@/configs/database.config';
 import embeddingConfig from '@/configs/embedding.config';
 import vaultConfig from '@/configs/vault.config';
 import { ConversationsModule } from '@/conversations/conversations.module';
+import { GenerationModule } from '@/generation/generation.module';
 import { HealthModule } from '@/health/health.module';
 import { HypothesesModule } from '@/hypotheses/hypotheses.module';
 import { MetricsModule } from '@/metrics/metrics.module';
@@ -48,6 +49,7 @@ import { ExternalApiModule } from './external-api/external-api.module';
     ExternalApiModule,
     HypothesesModule,
     HealthModule,
+    GenerationModule,
     ConversationsModule,
   ],
   controllers: [AppController],
