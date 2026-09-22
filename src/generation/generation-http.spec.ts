@@ -21,7 +21,8 @@ describe('Generation HTTP authorization and worker body parsing', () => {
     heartbeat: jest.fn().mockResolvedValue({ status: 'accepted' }),
     getBySession: jest.fn().mockResolvedValue({ job: null }),
     getForOwner: jest.fn().mockResolvedValue({ status: 'none' }),
-    retryForOwner: jest.fn().mockResolvedValue({ status: 'queued' }) };
+    retryForOwner: jest.fn().mockResolvedValue({ status: 'queued' }),
+    cancelForOwner: jest.fn().mockResolvedValue({ status: 'cancelled' }) };
   const config: Record<string, unknown> = {
     'agent.apiKey': 'test-factory-service-token', jwtAccessSecret: 'test-cookie-signing-key',
     nodeEnv: 'dev', trustedOrigins: [],
@@ -78,5 +79,17 @@ describe('Generation HTTP authorization and worker body parsing', () => {
     await request(app.getHttpServer()).post(`/api/conversations/${id}/generation/retry`)
       .set('Cookie', cookie).set('Origin', 'http://localhost:5173').expect(200);
     expect(service.retryForOwner).toHaveBeenCalledWith(id, 'owner');
+  });
+
+  it('requires login, browser CSRF and a valid job ID for cancellation', async () => {
+    const route = `/api/conversations/${id}/generation/${id}/cancel`;
+    await request(app.getHttpServer()).post(route).set('Origin', 'http://localhost:5173').expect(401);
+    await request(app.getHttpServer()).post(route).set('Cookie', cookie).expect(403);
+    await request(app.getHttpServer()).post(`/api/conversations/${id}/generation/not-uuid/cancel`)
+      .set('Cookie', cookie).set('Origin', 'http://localhost:5173').expect(400);
+    await request(app.getHttpServer()).post(route)
+      .set('Cookie', cookie).set('Origin', 'http://localhost:5173').expect(200, { status: 'cancelled' });
+    expect(service.cancelForOwner).toHaveBeenCalledTimes(1);
+    expect(service.cancelForOwner).toHaveBeenCalledWith(id, 'owner', id);
   });
 });

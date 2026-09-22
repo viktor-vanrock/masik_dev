@@ -104,11 +104,34 @@ export class BenchmarkJobsService {
         status = 'accepted', attempt = 0, lease_token = NULL, lease_expires_at = NULL,
         progress = NULL, progress_version = 0, result = NULL, result_hash = NULL,
         updated_at = now()
-      WHERE interview_session_id = ${sessionId} AND status = 'failed'
+      WHERE interview_session_id = ${sessionId} AND status IN ('failed', 'cancelled')
     `;
-    if (!updated) throw apiError(409, 'job_not_failed', 'Only a failed generation can be retried');
+    if (!updated) throw apiError(409, 'job_not_failed', 'Only a failed or cancelled generation can be retried');
     this.logger.log({ event: 'inventor.job.retry', conversationId: sessionId, jobId });
     return this.getForOwner(sessionId, userId);
+  }
+
+  async cancelForOwner(sessionId: string, userId: string, jobId: string) {
+    await this.assertOwner(sessionId, userId);
+    // A conditional update races safely with claim/complete. Revoke the lease
+    // so the worker stops on its next heartbeat and cannot publish a late result.
+    const updated = await this.prisma.$executeRaw`
+      UPDATE benchmark_creator_jobs
+      SET status = 'cancelled', lease_token = NULL, lease_expires_at = NULL,
+          result = '{"status":"cancelled"}'::jsonb, result_hash = NULL,
+          progress = (COALESCE(progress, '{}'::jsonb) - 'result') ||
+            '{"phase":"cancelled","estimated_completion_at":null}'::jsonb,
+          updated_at = now()
+      WHERE interview_session_id = ${sessionId} AND id = CAST(${jobId} AS uuid)
+        AND status IN ('accepted', 'running')
+    `;
+    const current = await this.getForOwner(sessionId, userId);
+    if (current.jobId !== jobId) {
+      throw apiError(409, 'job_changed', 'Generation has changed; refresh its status');
+    }
+    if (updated) this.logger.log({ event: 'inventor.job.cancelled', conversationId: sessionId, jobId });
+    // Repeated cancellation is idempotent; an already completed result survives.
+    return current;
   }
 
   // Call only after the interviewer has authorized this session for the actor.

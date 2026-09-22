@@ -31,7 +31,8 @@ describe('Durable Inventor conversation handoff (PostgreSQL)', () => {
     `);
     const initial = readFileSync(resolve('prisma/migrations/20260903090000_interviewer_integration_pgvector/migration.sql'), 'utf8');
     await db.exec(initial.match(/CREATE TABLE benchmark_creator_jobs \([\s\S]*?\n\);/)![0]);
-    for (const name of ['20260915120000_inventor_job_execution', '20260917120000_inventor_progress_version', '20260921150000_restore_conversation_generation']) {
+    for (const name of ['20260915120000_inventor_job_execution', '20260917120000_inventor_progress_version',
+      '20260921150000_restore_conversation_generation', '20260922150000_inventor_job_cancellation']) {
       await db.exec(readFileSync(resolve('prisma/migrations', name, 'migration.sql'), 'utf8'));
     }
     const adapter = (connection: { query: PGlite['query'] }): unknown => ({
@@ -135,6 +136,50 @@ describe('Durable Inventor conversation handoff (PostgreSQL)', () => {
     await db.exec('UPDATE benchmark_creator_jobs SET status = \'running\', attempt = 3, lease_expires_at = now() - interval \'1 second\'');
     expect(await service.claim()).toEqual({ job: null });
     expect(await service.getForOwner(sessionId, 'owner')).toMatchObject({ status: 'failed', error: { code: 'attempts_exhausted' } });
+  });
+
+  it('cancels queued jobs and prevents an old cancel request from stopping a retry', async () => {
+    const accepted = await service.accept(request);
+    const jobId = accepted.creator_job_id;
+    expect(await service.cancelForOwner(sessionId, 'owner', jobId)).toMatchObject({
+      status: 'cancelled', progress: { phase: 'cancelled', estimatedCompletionAt: null }, error: null,
+    });
+    expect(await service.claim()).toEqual({ job: null });
+    expect(await service.cancelForOwner(sessionId, 'owner', jobId)).toMatchObject({ status: 'cancelled' });
+    const retry = await service.retryForOwner(sessionId, 'owner');
+    expect(retry).toMatchObject({ status: 'queued' });
+    expect(retry.jobId).not.toBe(jobId);
+    await expect(service.cancelForOwner(sessionId, 'owner', jobId)).rejects.toMatchObject({ status: 409 });
+    expect((await service.claim()).job).toMatchObject({ job_id: retry.jobId, attempt: 1 });
+  });
+
+  it('revokes a running lease and rejects late progress and results after cancellation', async () => {
+    await service.accept(request);
+    const job = (await service.claim()).job;
+    const jobId = String(job.job_id);
+    await expect(service.cancelForOwner(sessionId, 'another-user', jobId)).rejects.toMatchObject({ status: 404 });
+    expect(await service.getForOwner(sessionId, 'owner')).toMatchObject({ status: 'running' });
+    await service.heartbeat(jobId, { lease_token: job.lease_token, progress: {
+      completed_llm_calls: 3, total_llm_calls: 115, estimated_completion_at: '2026-09-22T15:00:00Z',
+    } });
+    expect(await service.cancelForOwner(sessionId, 'owner', jobId)).toMatchObject({
+      status: 'cancelled', progress: { completedLlmCalls: 3, estimatedCompletionAt: null },
+    });
+    await expect(service.heartbeat(jobId, { lease_token: job.lease_token, progress: {} })).rejects.toMatchObject({ status: 409 });
+    await expect(service.complete(jobId, { lease_token: job.lease_token, result: {
+      status: 'succeeded', source: 'evolution', examples: [{ input: 'late', output: 'result' }],
+    } })).rejects.toMatchObject({ status: 409 });
+    expect(await service.claim()).toEqual({ job: null });
+    expect(await service.getForOwner(sessionId, 'owner')).toMatchObject({ status: 'cancelled', examples: [] });
+  });
+
+  it('keeps a completed result when completion wins the cancellation race', async () => {
+    await service.accept(request);
+    const job = (await service.claim()).job;
+    const examples = [{ input: 'question', output: 'answer' }];
+    await service.complete(String(job.job_id), { lease_token: job.lease_token,
+      result: { status: 'succeeded', source: 'evolution', examples } });
+    expect(await service.cancelForOwner(sessionId, 'owner', String(job.job_id))).toMatchObject({ status: 'succeeded', examples });
   });
 
   it('rejects old summaries and requests not attached to a creation conversation', async () => {
