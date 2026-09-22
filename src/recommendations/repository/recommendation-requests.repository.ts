@@ -134,8 +134,12 @@ implements IRecommendationRequestsRepository
               in: activeResults.map((item) => item.benchmarkId),
             },
           },
-          orderBy: { createdAt: 'asc' },
         });
+
+      const rankById = new Map(activeResults.map((item) => [item.benchmarkId, item.rank]));
+      recommendations.sort((left, right) =>
+        (rankById.get(left.benchmarkId) ?? 0) - (rankById.get(right.benchmarkId) ?? 0)
+      );
 
       return { request, recommendations };
     });

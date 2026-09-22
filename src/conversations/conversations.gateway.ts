@@ -211,6 +211,13 @@ export class ConversationsGateway implements
 
       client.emit(WsEvent.RecommendationUpdated, updated);
 
+      const recommendations = await this.recommendationsService.findByConversationId(
+        recommendation.conversationId
+      );
+      if (recommendations.some((item) => item.status === RecommendationStatus.pending)) {
+        return;
+      }
+
       await this.service.startBenchmarkCreation({
         userId: user.id,
         conversationId: recommendation.conversationId,

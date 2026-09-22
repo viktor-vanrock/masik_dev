@@ -77,7 +77,7 @@ describe('RecommendationRequestsService', () => {
       id: expect.any(String),
       conversationId: 'conversation-id',
       query: 'Нужен медицинский бенчмарк',
-      topK: 1,
+      topK: 3,
     });
     expect(retrieve).not.toHaveBeenCalled();
   });
@@ -158,6 +158,34 @@ describe('RecommendationRequestsService', () => {
     ));
     expect(complete).toHaveBeenCalledWith(expect.objectContaining({
       retrievalVersion: 'postgres-substring-v1',
+    }));
+  });
+
+  it('returns several text-search matches when they are available', async () => {
+    const multiRequest = { ...request, topK: 3 };
+    retrieve.mockResolvedValue({ ...await retrieveNaive(), fallbackReason: 'hybrid_search_empty' });
+
+    await service.execute(multiRequest);
+
+    expect(complete).toHaveBeenCalledWith(expect.objectContaining({
+      resultPayload: [
+        expect.objectContaining({ benchmarkId: 'vector-first', rank: 1 }),
+        expect.objectContaining({ benchmarkId: 'hybrid-second', rank: 2 }),
+      ],
+    }));
+  });
+
+  it('supplements a single model choice with other ranked search matches', async () => {
+    const multiRequest = { ...request, topK: 3 };
+
+    await service.execute(multiRequest);
+
+    expect(select).toHaveBeenCalledWith(request.id, request.query, candidates, 3);
+    expect(complete).toHaveBeenCalledWith(expect.objectContaining({
+      resultPayload: [
+        expect.objectContaining({ benchmarkId: 'hybrid-second', rank: 1 }),
+        expect.objectContaining({ benchmarkId: 'vector-first', rank: 2 }),
+      ],
     }));
   });
 
