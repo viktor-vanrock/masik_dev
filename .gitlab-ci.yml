@@ -88,6 +88,7 @@ build:
     - !reference [.rules, rules_main]
   script:
     - npx nest build
+    - npm run catalog:check:prod
   artifacts:
     paths:
       - dist/

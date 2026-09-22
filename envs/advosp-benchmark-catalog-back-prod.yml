@@ -6,6 +6,22 @@ image:
   command: ['sh']
   args: ['scripts/run-runtime.sh', 'serve']
 
+# Reuses the release image/tag: migrate, import missing catalogue records, then
+# embed missing/stale documents. Import failure blocks startup; embedding failure
+# allows text search and the API retries indexing in the background.
+initContainer:
+  name: search-index
+  image: {}
+  command: ['sh']
+  args: ['scripts/run-runtime.sh', 'sync']
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+
 imagePullSecrets:
   - name: gitlab-registry-secret
 
@@ -19,6 +35,7 @@ podAnnotations:
   vault.hashicorp.com/agent-inject: 'true'
   vault.hashicorp.com/agent-inject-token: 'true'
   vault.hashicorp.com/agent-pre-populate-only: 'true'
+  vault.hashicorp.com/agent-init-first: 'true'
   vault.hashicorp.com/agent-inject-secret-config: 'rndbtoc/benchmark-catalog-back'
   vault.hashicorp.com/role: 'p-rndbtoc'
   vault.hashicorp.com/agent-inject-template-config: |
