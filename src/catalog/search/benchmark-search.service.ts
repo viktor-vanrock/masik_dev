@@ -150,7 +150,8 @@ export class BenchmarkSearchService {
         const message = error instanceof Error ? error.message : String(error);
         this.logger.error(
           `Benchmark search reindex batch failed: offset=${offset}, ` +
-          `count=${batch.length}, error="${message}"`
+          `count=${batch.length}, error="${message}"`,
+          inspect(error, { depth: null, maxArrayLength: null, maxStringLength: null, colors: false })
         );
         if (stopOnFailure) {
           failed += ids.length - offset - batch.length;
