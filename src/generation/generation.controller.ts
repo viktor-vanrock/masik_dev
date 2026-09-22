@@ -17,4 +17,14 @@ export class GenerationController {
   retry(@Param('id', new ParseUUIDPipe()) id: string, @CurrentUser() user: RequestUser) {
     return this.jobs.retryForOwner(id, user.id);
   }
+
+  @Post(':jobId/cancel')
+  @HttpCode(200)
+  cancel(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Param('jobId', new ParseUUIDPipe()) jobId: string,
+    @CurrentUser() user: RequestUser
+  ) {
+    return this.jobs.cancelForOwner(id, user.id, jobId);
+  }
 }
