@@ -100,6 +100,20 @@ describe('PostgreSQL hybrid retrieval', () => {
     expect(await repository.findOutOfSyncIds('test', 2)).toEqual(['missing']);
   });
 
+  it('reports why a searchable row is missing from the hybrid index', async () => {
+    await insert('current', 'Data');
+    await insert('stale', 'Data');
+    await insert('other-spec', 'Data', [1, 0], 'old-spec');
+    await db.query('INSERT INTO benchmark_tests (id, benchmark_id, updated_at) VALUES ($1, $2, $3)',
+      ['unindexed', 'suite', updatedAt]);
+    await db.exec('UPDATE benchmark_tests SET updated_at = updated_at + interval \'1 second\' WHERE id = \'stale\'');
+
+    expect(await repository.indexDiagnostics('test', 2)).toEqual({
+      searchable: 4, indexed: 3, matchingSpec: 2,
+      matchingDimensions: 3, current: 2, eligible: 1,
+    });
+  });
+
   it('searches source text without indexed documents and filters hidden rows', async () => {
     for (const [id, name, status] of [
       ['a', 'Русский язык', 'published'], ['b', 'Тесты на русский язык', 'validation'],

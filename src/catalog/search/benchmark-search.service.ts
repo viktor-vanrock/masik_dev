@@ -46,6 +46,22 @@ export class BenchmarkSearchService {
           `${this.embeddings.specId}:dim-${embedding.dimensions}:pgvector-fts-ru-en-rrf60-v1`, startedAt);
       }
       fallbackReason = 'hybrid_search_empty';
+      try {
+        const counts = await this.repository.indexDiagnostics(this.embeddings.specId, embedding.dimensions);
+        this.logger.warn(
+          `Hybrid retrieval returned no candidates: requestId=${JSON.stringify(requestId ?? null)}, ` +
+          `embeddingProvider="${this.config.provider}", embeddingModel=${JSON.stringify(embedding.model)}, ` +
+          `embeddingSucceeded=true, searchable=${counts.searchable}, indexed=${counts.indexed}, ` +
+          `matchingSpec=${counts.matchingSpec}, matchingDimensions=${counts.matchingDimensions}, ` +
+          `current=${counts.current}, eligible=${counts.eligible}`
+        );
+      } catch (error: unknown) {
+        const message = error instanceof Error ? error.message : String(error);
+        this.logger.warn(
+          `Hybrid index diagnostics failed: requestId=${JSON.stringify(requestId ?? null)}, ` +
+          `error=${JSON.stringify(message)}`
+        );
+      }
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : String(error);
       this.logger.error(

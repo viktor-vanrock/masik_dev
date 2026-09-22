@@ -213,6 +213,41 @@ export class BenchmarkSearchRepository {
     `);
   }
 
+  async indexDiagnostics(embeddingSpecId: string, dimensions: number): Promise<{
+    searchable: number;
+    indexed: number;
+    matchingSpec: number;
+    matchingDimensions: number;
+    current: number;
+    eligible: number;
+  }> {
+    const [counts] = await this.prisma.$queryRaw<Array<{
+      searchable: number;
+      indexed: number;
+      matchingSpec: number;
+      matchingDimensions: number;
+      current: number;
+      eligible: number;
+    }>>`
+      SELECT COUNT(*)::int AS searchable,
+        COUNT(documents."benchmark_test_id")::int AS indexed,
+        COUNT(*) FILTER (WHERE documents."embedding_spec_id" = ${embeddingSpecId})::int AS "matchingSpec",
+        COUNT(*) FILTER (WHERE documents."embedding_dimensions" = ${dimensions})::int AS "matchingDimensions",
+        COUNT(*) FILTER (WHERE documents."source_updated_at" = tests."updated_at")::int AS "current",
+        COUNT(*) FILTER (WHERE documents."embedding_spec_id" = ${embeddingSpecId}
+          AND documents."embedding_dimensions" = ${dimensions}
+          AND documents."source_updated_at" = tests."updated_at")::int AS eligible
+      FROM "benchmark_tests" AS tests
+      INNER JOIN "benchmarks" AS suites ON suites."id" = tests."benchmark_id"
+      LEFT JOIN "benchmark_search_documents" AS documents
+        ON documents."benchmark_test_id" = tests."id"
+      WHERE tests."validation_status" IN ('published', 'validation')
+        AND tests."deleted_at" IS NULL AND suites."deleted_at" IS NULL
+    `;
+    if (!counts) throw new Error('Index diagnostics returned no rows');
+    return counts;
+  }
+
   async searchNaive(query: string, limit: number): Promise<SearchDocumentRow[]> {
     const terms = [...new Set(query.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [])]
       .filter((term) => term.length >= 2).slice(0, 32);

@@ -9,22 +9,27 @@ describe('Search without model dependencies', () => {
   const embedQuery = jest.fn();
   const search = jest.fn();
   const searchNaive = jest.fn();
+  const indexDiagnostics = jest.fn();
   const row = {
     benchmarkId: 'ru', document: 'Русский язык', score: 1, vectorScore: 0,
     sourceUpdatedAt: new Date('2026-09-21T00:00:00Z'),
   };
   const service = new BenchmarkSearchService(
-    { search, searchNaive } as unknown as BenchmarkSearchRepository,
+    { search, searchNaive, indexDiagnostics } as unknown as BenchmarkSearchRepository,
     {} as BenchmarkSearchDocumentBuilder,
     { embedQuery, specId: 'test' } as unknown as EmbeddingService,
-    { getOrThrow: () => ({ retrievalCandidateLimit: 20 }) } as unknown as ConfigService
+    { getOrThrow: () => ({ provider: 'gigachat', retrievalCandidateLimit: 20 }) } as unknown as ConfigService
   );
 
   beforeEach(() => {
     jest.resetAllMocks();
-    embedQuery.mockResolvedValue({ values: [1, 0], dimensions: 2 });
+    embedQuery.mockResolvedValue({ values: [1, 0], dimensions: 2, model: 'Embeddings-GigaR' });
     search.mockResolvedValue([row]);
     searchNaive.mockResolvedValue([row]);
+    indexDiagnostics.mockResolvedValue({
+      searchable: 1, indexed: 0, matchingSpec: 0,
+      matchingDimensions: 0, current: 0, eligible: 0,
+    });
   });
 
   afterEach(() => {
@@ -54,7 +59,23 @@ describe('Search without model dependencies', () => {
       );
     } else {
       expect(error).not.toHaveBeenCalled();
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining(
+        'embeddingProvider="gigachat", embeddingModel="Embeddings-GigaR", ' +
+        'embeddingSucceeded=true, searchable=1, indexed=0, matchingSpec=0, ' +
+        'matchingDimensions=0, current=0, eligible=0'
+      ));
     }
+  });
+
+  it('keeps text search available if index diagnostics fail', async () => {
+    jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
+    search.mockResolvedValue([]);
+    indexDiagnostics.mockRejectedValue(new Error('statistics unavailable'));
+
+    const result = await service.retrieve('русский', 'request-id');
+
+    expect(result.fallbackReason).toBe('hybrid_search_empty');
+    expect(result.candidates[0].benchmarkId).toBe('ru');
   });
 
   it('logs the original network error and its stack through the embedding wrapper', async () => {
