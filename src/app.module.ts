@@ -7,6 +7,7 @@ import { AppService } from '@/app.service';
 import { AuthModule } from '@/auth/auth.module';
 import { JwtAuthGuard } from '@/auth/jwt/jwt-auth.guard';
 import { CatalogModule } from '@/catalog/catalog.module';
+import { SearchIndexSyncService } from '@/catalog/search/search-index-sync.service';
 import { OriginCsrfGuard } from '@/common/guards/origin-csrf.guard';
 import { RolesGuard } from '@/common/guards/roles.guard';
 import adminConfig from '@/configs/admin.config';
@@ -55,6 +56,7 @@ import { ExternalApiModule } from './external-api/external-api.module';
   controllers: [AppController],
   providers: [
     AppService,
+    SearchIndexSyncService,
     {
       provide: APP_GUARD,
       useClass: OriginCsrfGuard,
