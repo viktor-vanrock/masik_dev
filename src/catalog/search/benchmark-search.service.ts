@@ -17,6 +17,8 @@ import {
 export class BenchmarkSearchService {
   private readonly logger = new Logger(BenchmarkSearchService.name);
   private readonly config: EmbeddingEnvType;
+  private syncRun: Promise<{ indexed: number; failed: number }> | undefined;
+  private syncRequested = false;
 
   constructor(
     private readonly repository: BenchmarkSearchRepository,
@@ -130,9 +132,33 @@ export class BenchmarkSearchService {
     return this.reindexIds(ids);
   }
 
-  async syncIndex(): Promise<{ indexed: number; failed: number }> {
-    const ids = await this.repository.findOutOfSyncIds(this.embeddings.specId, this.config.dimensions);
-    return this.reindexIds(ids, true);
+  syncIndex(): Promise<{ indexed: number; failed: number }> {
+    this.syncRequested = true;
+    if (!this.syncRun) {
+      // A deployment import and the background worker can request catch-up
+      // together. Share one run, then check again if new work arrived during it.
+      this.syncRun = Promise.resolve().then(() => this.syncRequestedPasses());
+    }
+    return this.syncRun;
+  }
+
+  private async syncRequestedPasses(): Promise<{ indexed: number; failed: number }> {
+    let indexed = 0;
+    let failed = 0;
+    try {
+      do {
+        this.syncRequested = false;
+        const ids = await this.repository.findOutOfSyncIds(this.embeddings.specId, this.config.dimensions);
+        const result = await this.reindexIds(ids, true);
+        indexed += result.indexed;
+        failed += result.failed;
+        // On failure leave remaining documents stale for the worker's retry;
+        // concurrent requests must not turn an outage into an immediate retry loop.
+      } while (this.syncRequested && 0 === failed);
+      return { indexed, failed };
+    } finally {
+      this.syncRun = undefined;
+    }
   }
 
   private async reindexIds(ids: readonly string[], stopOnFailure = false): Promise<{ indexed: number; failed: number }> {

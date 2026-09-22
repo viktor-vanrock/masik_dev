@@ -66,45 +66,53 @@ export class BenchmarkTestRepository implements IBenchmarkTestRepository {
   async createBenchmark(
     data: CreateBenchmarkTestDto
   ): Promise<BenchmarkTestWithRelations> {
-    const test = await this.prisma.$transaction(async (tx) => {
-      await this.assertBenchmarkSuiteExists(tx, data.suiteId);
-      await this.dictionaryValidator.validate(tx, data);
-
-      const created = await tx.benchmarkTest.create({
-        data: this.toCreateTestInput(data, data.suiteId),
-        include: benchmarkTestFullInclude,
-      });
-
-      await this.replaceMetrics(tx, created.id, data.metrics);
-
-      if (data.subDatasets?.length) {
-        for (const subset of created.subDatasets) {
-          const dtoSubset = data.subDatasets.find(
-            (s) => s.name === subset.name
-          );
-          if (dtoSubset?.examples?.length) {
-            await tx.benchmarkExample.createMany({
-              data: dtoSubset.examples.map((example, index) => ({
-                testId: created.id,
-                subsetId: subset.id,
-                input: example.input,
-                output: example.output,
-                explanation: example.explanation,
-                sortOrder: index,
-              })),
-            });
-          }
-        }
-      }
-
-      return tx.benchmarkTest.findUniqueOrThrow({
-        where: { id: created.id },
-        include: benchmarkTestFullInclude,
-      });
-    });
-
+    const test = await this.prisma.$transaction((tx) =>
+      this.createBenchmarkInTransaction(tx, data)
+    );
     this.logger.log(`Benchmark test created: id="${test.id}"`);
     return test;
+  }
+
+  // Deployment imports use the same mapping/validation inside their locked
+  // transaction. Embeddings are built only after that transaction commits.
+  async createBenchmarkInTransaction(
+    tx: Prisma.TransactionClient,
+    data: CreateBenchmarkTestDto
+  ): Promise<BenchmarkTestWithRelations> {
+    await this.assertBenchmarkSuiteExists(tx, data.suiteId);
+    await this.dictionaryValidator.validate(tx, data);
+
+    const created = await tx.benchmarkTest.create({
+      data: this.toCreateTestInput(data, data.suiteId),
+      include: benchmarkTestFullInclude,
+    });
+
+    await this.replaceMetrics(tx, created.id, data.metrics);
+
+    if (data.subDatasets?.length) {
+      for (const subset of created.subDatasets) {
+        const dtoSubset = data.subDatasets.find(
+          (s) => s.name === subset.name
+        );
+        if (dtoSubset?.examples?.length) {
+          await tx.benchmarkExample.createMany({
+            data: dtoSubset.examples.map((example, index) => ({
+              testId: created.id,
+              subsetId: subset.id,
+              input: example.input,
+              output: example.output,
+              explanation: example.explanation,
+              sortOrder: index,
+            })),
+          });
+        }
+      }
+    }
+
+    return tx.benchmarkTest.findUniqueOrThrow({
+      where: { id: created.id },
+      include: benchmarkTestFullInclude,
+    });
   }
 
   async updateBenchmarkById(
