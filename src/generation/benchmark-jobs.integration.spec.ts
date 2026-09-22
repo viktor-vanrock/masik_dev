@@ -87,18 +87,25 @@ describe('Durable Inventor conversation handoff (PostgreSQL)', () => {
     expect(job).toMatchObject({ num_tasks: 2, brief, attempt: 1, interview_session_id: sessionId });
     expect(await service.claim()).toEqual({ job: null });
     await service.heartbeat(String(job.job_id), { lease_token: job.lease_token, progress_version: 2,
-      progress: { phase: 'generating', completed_generations: 2, total_generations: 3 } });
+      progress: { phase: 'generating', completed_generations: 2, total_generations: 3,
+        completed_mutations: 4, total_mutations: 9,
+        completed_llm_calls: 20, total_llm_calls: 500,
+        estimated_completion_at: '2026-09-22T15:00:00Z' } });
     await service.heartbeat(String(job.job_id), { lease_token: job.lease_token, progress_version: 1,
       progress: { phase: 'starting', completed_generations: 0, total_generations: 3 } });
     expect(await service.getForOwner(sessionId, 'owner')).toMatchObject({ status: 'running',
-      progress: { phase: 'generating', completedGenerations: 2, totalGenerations: 3 } });
+      progress: { phase: 'generating', completedGenerations: 2, totalGenerations: 3,
+        completedMutations: 4, totalMutations: 9, completedLlmCalls: 20, totalLlmCalls: 500,
+        estimatedCompletionAt: '2026-09-22T15:00:00.000Z' } });
     const examples = [{ input: 'Вопрос 1', output: 'A' }, { input: 'Вопрос 2', output: 'B' }];
     const result = { status: 'succeeded', source: 'evolution', examples, config: { private: true } };
     await service.complete(String(job.job_id), { lease_token: job.lease_token, result });
     await service.complete(String(job.job_id), { lease_token: job.lease_token, result });
     expect(await service.getForOwner(sessionId, 'owner')).toEqual({
       jobId: job.job_id, status: 'succeeded',
-      progress: { phase: 'finished', completedGenerations: 2, totalGenerations: 3 }, examples, error: null,
+      progress: { phase: 'finished', completedGenerations: 2, totalGenerations: 3,
+        completedMutations: 4, totalMutations: 9, completedLlmCalls: 20, totalLlmCalls: 500,
+        estimatedCompletionAt: null }, examples, error: null,
     });
     expect((await db.query('SELECT status FROM conversations')).rows).toEqual([{ status: 'completed' }]);
   });
