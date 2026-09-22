@@ -27,12 +27,17 @@ describe('Search without model dependencies', () => {
     searchNaive.mockResolvedValue([row]);
   });
 
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
   it.each([
     ['embedding', 'embedding_failed', 'unavailable'],
     ['vector', 'hybrid_search_failed', 'vector unavailable'],
     ['empty-index', 'hybrid_search_empty', null],
   ])('falls back on %s', async (failure, reason, errorMessage) => {
     const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
+    const error = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => {});
     if ('embedding' === failure) embedQuery.mockRejectedValue(new Error('unavailable'));
     if ('vector' === failure) search.mockRejectedValue(new Error('vector unavailable'));
     if ('empty-index' === failure) search.mockResolvedValue([]);
@@ -43,9 +48,45 @@ describe('Search without model dependencies', () => {
     expect(result.fallbackReason).toBe(reason);
     expect(warn).toHaveBeenCalledWith(expect.stringContaining(`requestId="request-id", reason="${reason}"`));
     if (errorMessage) {
-      expect(warn).toHaveBeenCalledWith(expect.stringContaining(`error="${errorMessage}"`));
+      expect(error).toHaveBeenCalledWith(
+        expect.stringContaining(`requestId="request-id", reason="${reason}", error="${errorMessage}"`),
+        expect.stringContaining(`Error: ${errorMessage}\n    at `)
+      );
+    } else {
+      expect(error).not.toHaveBeenCalled();
     }
-    warn.mockRestore();
+  });
+
+  it('logs the original network error and its stack through the embedding wrapper', async () => {
+    const cause = Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' });
+    const networkError = new TypeError('fetch failed', { cause });
+    jest.spyOn(globalThis, 'fetch').mockRejectedValue(networkError);
+    jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
+    const error = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => {});
+    const embeddings = new EmbeddingService({
+      getOrThrow: () => ({
+        provider: 'gigachat', url: 'https://example.test/embeddings',
+        authUrl: 'https://example.test/token', credentials: 'test', scope: 'test',
+        maxRetries: 0, timeoutMs: 1_000,
+      }),
+    } as unknown as ConfigService);
+    const retrieval = new BenchmarkSearchService(
+      { search, searchNaive } as unknown as BenchmarkSearchRepository,
+      {} as BenchmarkSearchDocumentBuilder,
+      embeddings,
+      { getOrThrow: () => ({ retrievalCandidateLimit: 20 }) } as unknown as ConfigService
+    );
+
+    const result = await retrieval.retrieve('русский', 'network-request');
+
+    expect(result.fallbackReason).toBe('embedding_failed');
+    expect(result.candidates[0].benchmarkId).toBe('ru');
+    const details = error.mock.calls[0][1] as string;
+    expect(details).toContain('ServiceUnavailableException: Embedding provider is unavailable: fetch failed');
+    expect(details).toContain('TypeError: fetch failed');
+    expect(details).toContain('Error: connect ECONNREFUSED');
+    expect(details).toContain('code: \'ECONNREFUSED\'');
+    expect(details).toContain(cause.stack!.split('\n')[1]);
   });
 
   it('uses hybrid results when available', async () => {

@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { inspect } from 'node:util';
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { EmbeddingEnvType } from '@/configs/types';
@@ -47,9 +48,10 @@ export class BenchmarkSearchService {
       fallbackReason = 'hybrid_search_empty';
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : String(error);
-      this.logger.warn(
+      this.logger.error(
         `Hybrid retrieval failed: requestId=${JSON.stringify(requestId ?? null)}, ` +
-        `reason="${fallbackReason}", error=${JSON.stringify(message)}`
+        `reason="${fallbackReason}", error=${JSON.stringify(message)}`,
+        inspect(error, { depth: null, maxArrayLength: null, maxStringLength: null, colors: false })
       );
     }
     this.logger.warn(
