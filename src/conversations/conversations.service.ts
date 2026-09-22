@@ -104,7 +104,7 @@ export class ConversationsService implements OnModuleDestroy {
 
     /**
      * topK не принимаем от браузера.
-     * RecommendationRequestsService применит серверный default = 1.
+     * RecommendationRequestsService применит серверный default = 3.
      *
      * Сначала фиксируем pending-запрос, затем gateway подтверждает его браузеру.
      */

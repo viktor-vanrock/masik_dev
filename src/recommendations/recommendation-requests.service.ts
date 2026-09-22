@@ -12,6 +12,7 @@ import {
 
 
 const MAX_TOP_K = 20;
+const DEFAULT_TOP_K = 3;
 
 @Injectable()
 export class RecommendationRequestsService {
@@ -28,7 +29,7 @@ export class RecommendationRequestsService {
     params: CreateRecommendationRequestParams
   ): Promise<RecommendationRequest> {
     const query = params.query.trim();
-    const topK = params.topK ?? 1;
+    const topK = params.topK ?? DEFAULT_TOP_K;
 
     if (!query) {
       throw new BadRequestException(
@@ -81,6 +82,19 @@ export class RecommendationRequestsService {
           retrieval = await this.benchmarkSearchService.retrieveNaive(request.query);
           selected = localSelection();
         }
+      }
+      if (selected.length < request.topK) {
+        const selectedIds = new Set(selected.map((item) => item.benchmarkId));
+        selected = [
+          ...selected,
+          ...retrieval.candidates
+            .filter((candidate) => !selectedIds.has(candidate.benchmarkId))
+            .slice(0, request.topK - selected.length)
+            .map(({ benchmarkId }) => ({
+              benchmarkId,
+              explanation: 'Найдено по поисковому совпадению в каталоге.',
+            })),
+        ];
       }
       const candidatesById = new Map(retrieval.candidates.map((item) => [item.benchmarkId, item]));
       const resultPayload: RecommendationResultItem[] = selected.map(
