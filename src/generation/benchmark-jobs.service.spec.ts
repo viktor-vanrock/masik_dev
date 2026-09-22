@@ -80,17 +80,68 @@ describe('Inventor worker job contract', () => {
     query.mockResolvedValue([{
       job_id: id, status: 'running', attempt: 1, phase: 'generating',
       completed_generations: 4, total_generations: 3,
+      completed_mutations: 4, total_mutations: 12,
+      completed_llm_calls: 20, total_llm_calls: 500,
+      estimated_completion_at: '2026-09-22T15:00:00+00:00',
       examples_count: null, error_code: null, updated_at: 'now',
       brief: { private: true }, result: { private: true }, lease_token: lease,
     }]);
     expect(await service.getProgressForSession('session')).toEqual({
       job_id: id, status: 'running', attempt: 1, phase: 'generating',
       completed_generations: 3, total_generations: 3,
+      completed_mutations: 4, total_mutations: 12,
+      completed_llm_calls: 20, total_llm_calls: 500,
+      estimated_completion_at: '2026-09-22T15:00:00.000Z',
       examples_count: null, error_code: null, updated_at: 'now',
     });
     query.mockResolvedValue([{ status: 'accepted', total_generations: null }]);
     expect(await service.getProgressForSession('session')).toMatchObject({
       status: 'accepted', completed_generations: 0, total_generations: null,
+      completed_mutations: 0, total_mutations: null, estimated_completion_at: null,
+    });
+  });
+
+  it.each([null, '12', -1, 1.5, true])('ignores malformed mutation totals: %s', async (total) => {
+    query.mockResolvedValue([{ status: 'running', phase: 'generating',
+      total_mutations: total, completed_mutations: -5,
+      estimated_completion_at: 'invalid-date' }]);
+    expect(await service.getProgressForSession('session')).toMatchObject({
+      total_mutations: null, completed_mutations: 0, estimated_completion_at: null,
+    });
+  });
+
+  it.each(['succeeded', 'failed'])('clears ETA for terminal status %s', async (status) => {
+    query.mockResolvedValue([{ status, phase: 'generating', total_mutations: 5000,
+      completed_llm_calls: 1, total_llm_calls: 5000,
+      completed_mutations: 1, estimated_completion_at: '2026-09-22T15:00:00Z' }]);
+    expect(await service.getProgressForSession('session')).toMatchObject({
+      total_mutations: 2000, completed_mutations: 1, estimated_completion_at: null,
+    });
+  });
+
+  it.each([null, '12', -1, 1.5, true, Number.MAX_SAFE_INTEGER + 1])('ignores invalid LLM budgets: %s', async (total) => {
+    query.mockResolvedValue([{ status: 'running', phase: 'generating',
+      total_llm_calls: total, completed_llm_calls: -5,
+      estimated_completion_at: '2026-09-22T15:00:00Z' }]);
+    expect(await service.getProgressForSession('session')).toMatchObject({
+      total_llm_calls: null, completed_llm_calls: 0, estimated_completion_at: null,
+    });
+  });
+
+  it('exposes seed-call ETA before any mutation and clears it if the budget is exceeded', async () => {
+    query.mockResolvedValue([{ status: 'running', phase: 'starting',
+      total_mutations: 1, completed_mutations: 0,
+      total_llm_calls: 10000, completed_llm_calls: 1,
+      estimated_completion_at: '2026-09-22T15:00:00Z' }]);
+    expect(await service.getProgressForSession('session')).toMatchObject({
+      total_llm_calls: 10000, completed_llm_calls: 1,
+      estimated_completion_at: '2026-09-22T15:00:00.000Z',
+    });
+    query.mockResolvedValue([{ status: 'running', phase: 'generating',
+      total_llm_calls: 10, completed_llm_calls: 11,
+      estimated_completion_at: '2026-09-22T15:00:00Z' }]);
+    expect(await service.getProgressForSession('session')).toMatchObject({
+      completed_llm_calls: 11, estimated_completion_at: null,
     });
   });
 

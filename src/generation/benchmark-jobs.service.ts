@@ -83,6 +83,11 @@ export class BenchmarkJobsService {
         phase: view?.phase ?? null,
         completedGenerations: view?.completed_generations ?? 0,
         totalGenerations: view?.total_generations ?? null,
+        completedMutations: view?.completed_mutations ?? 0,
+        totalMutations: view?.total_mutations ?? null,
+        completedLlmCalls: view?.completed_llm_calls ?? 0,
+        totalLlmCalls: view?.total_llm_calls ?? null,
+        estimatedCompletionAt: view?.estimated_completion_at ?? null,
       },
       examples: view?.examples ?? [],
       error: view?.error_code ? { code: view.error_code } : null,
@@ -113,6 +118,11 @@ export class BenchmarkJobsService {
              progress->>'phase' AS phase,
              progress->'completed_generations' AS completed_generations,
              progress->'total_generations' AS total_generations,
+             progress->'completed_mutations' AS completed_mutations,
+             progress->'total_mutations' AS total_mutations,
+             progress->'completed_llm_calls' AS completed_llm_calls,
+             progress->'total_llm_calls' AS total_llm_calls,
+             progress->>'estimated_completion_at' AS estimated_completion_at,
              CASE WHEN jsonb_typeof(result->'examples') = 'array'
                THEN jsonb_array_length(result->'examples') ELSE NULL END AS examples_count,
              result->'error'->>'code' AS error_code,
@@ -125,6 +135,19 @@ export class BenchmarkJobsService {
       ? Math.min(200, Number(row.total_generations)) : null;
     const completed = Number.isInteger(row.completed_generations)
       ? Math.max(0, Math.min(total ?? 200, Number(row.completed_generations))) : 0;
+    const totalMutations = Number.isInteger(row.total_mutations) && Number(row.total_mutations) > 0
+      ? Math.min(2000, Number(row.total_mutations)) : null;
+    const completedMutations = Number.isInteger(row.completed_mutations)
+      ? Math.max(0, Math.min(totalMutations ?? 2000, Number(row.completed_mutations))) : 0;
+    const estimate = 'string' === typeof row.estimated_completion_at
+      ? Date.parse(row.estimated_completion_at) : NaN;
+    const totalLlmCalls = Number.isSafeInteger(row.total_llm_calls) && Number(row.total_llm_calls) > 0
+      ? Number(row.total_llm_calls) : null;
+    const completedLlmCalls = Number.isSafeInteger(row.completed_llm_calls)
+      ? Math.max(0, Number(row.completed_llm_calls)) : 0;
+    const estimatedCompletionAt = 'running' === row.status && ['starting', 'generating'].includes(String(row.phase))
+      && completedLlmCalls > 0 && totalLlmCalls !== null && completedLlmCalls < totalLlmCalls
+      && Number.isFinite(estimate) ? new Date(estimate).toISOString() : null;
     // Only completed examples are public to the authorized owner, never the
     // surrounding result config, brief, credentials or lease details.
     return {
@@ -134,6 +157,11 @@ export class BenchmarkJobsService {
       phase: row.phase,
       completed_generations: completed,
       total_generations: total,
+      completed_mutations: completedMutations,
+      total_mutations: totalMutations,
+      completed_llm_calls: completedLlmCalls,
+      total_llm_calls: totalLlmCalls,
+      estimated_completion_at: estimatedCompletionAt,
       examples_count: row.examples_count,
       error_code: row.error_code,
       updated_at: row.updated_at,
