@@ -92,7 +92,8 @@ export class EmbeddingService {
       ? lastError.message
       : String(lastError);
     throw new ServiceUnavailableException(
-      `Embedding provider is unavailable: ${message}`
+      `Embedding provider is unavailable: ${message}`,
+      { cause: lastError }
     );
   }
 
