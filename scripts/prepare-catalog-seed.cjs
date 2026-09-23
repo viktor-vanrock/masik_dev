@@ -3,7 +3,7 @@ const { createHash } = require('node:crypto');
 const { readFileSync, writeFileSync, mkdirSync } = require('node:fs');
 const { resolve } = require('node:path');
 
-const source = resolve(process.argv[2] || '../catalog-export');
+const source = resolve(process.argv[2] || 'data/catalog-export/q3');
 const rawCatalog = readFileSync(resolve(source, 'catalog-api.json'));
 const rawManifest = readFileSync(resolve(source, 'catalog-import-manifest.json'));
 const catalog = JSON.parse(rawCatalog);

@@ -16,11 +16,10 @@ export THIRD_PARTY_WS_URL="${THIRD_PARTY_WS_URL:-ws://agent-bench-factory:8000/w
 
 npm run prisma:migrate:deploy
 # Run in both modes: the Docker default also works without an init container.
-# Import errors are fatal; embeddings can recover after the API has started.
+# A release is ready only after the new catalogue has been vectorized.
 npm run catalog:sync:prod
+npm run search:sync:prod
 case "${1:-serve}" in
-  sync)
-    npm run search:sync:prod || echo "Embedding index unavailable; starting with text search" >&2
-    ;;
+  sync) ;;
   serve) exec npm run start:prod ;;
 esac

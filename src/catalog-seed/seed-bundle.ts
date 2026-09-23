@@ -13,6 +13,8 @@ export const DICTIONARIES = {
   capabilityIds: { dictionary: 'capabilities', delegate: 'dictCapability', many: true },
 } as const;
 
+export const CATALOG_SOURCE_SHEET = 'GigaMetrics x Каталог Q3';
+
 export type SeedBinding = {
   dictionary: string;
   labels: string[];
@@ -85,7 +87,10 @@ export function bindingLabels(field: string, binding: SeedBinding): string[] {
 /** Fail before connecting to PostgreSQL if the packaged catalogue is malformed. */
 export async function readSeedBundle(value: unknown): Promise<SeedBundle> {
   const bundle = value as SeedBundle;
-  if (!bundle || bundle.formatVersion !== 1 || !bundle.source || !/^[a-f0-9]{64}$/.test(bundle.source.sha256) ||
+  if (!bundle || bundle.formatVersion !== 1 || !bundle.source ||
+    ![bundle.source.sha256, bundle.source.catalogSha256, bundle.source.manifestSha256]
+      .every(hash => typeof hash === 'string' && /^[a-f0-9]{64}$/.test(hash)) ||
+    bundle.source.sheet !== CATALOG_SOURCE_SHEET ||
     !Array.isArray(bundle.benchmarks) || !bundle.benchmarks.length ||
     !Array.isArray(bundle.benchmarkTests) || !bundle.benchmarkTests.length) {
     throw new Error('Invalid or empty catalogue seed bundle');

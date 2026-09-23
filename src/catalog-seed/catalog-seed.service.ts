@@ -1,7 +1,8 @@
+import { createHash } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import { BenchmarkTestRepository } from '@/catalog/benchmark-test/repository/benchmark-test.repository';
 import { PrismaService } from '@/prisma/prisma.service';
-import { bindingLabels, DICTIONARIES, SeedBundle, validateTest, withoutNulls } from './seed-bundle';
+import { bindingLabels, DICTIONARIES, readSeedBundle, SeedBundle, validateTest, withoutNulls } from './seed-bundle';
 
 type Identity = { id: string; name: string; nameEn: string; deletedAt: Date | null };
 const identitySelect = { id: true, name: true, nameEn: true, deletedAt: true } as const;
@@ -13,14 +14,15 @@ const key = (value: string) => value.toLowerCase();
 
 export type SeedResult = {
   sourceRows: number;
+  unchanged: boolean;
+  removedBenchmarks: number;
+  removedTests: number;
   createdBenchmarks: number;
   createdTests: number;
-  existingTests: number;
-  skippedDeletedTests: number;
   createdDictionaryItems: number;
 };
 
-/** Insert-only: existing identities, timestamps, relations and deletions are respected. */
+/** Replace the catalogue atomically when the packaged source changes. */
 @Injectable()
 export class CatalogSeedService {
   constructor(
@@ -29,49 +31,39 @@ export class CatalogSeedService {
   ) {}
 
   async sync(bundle: SeedBundle): Promise<SeedResult> {
+    // Validate before opening a transaction that can delete the current catalogue.
+    const verified = await readSeedBundle(bundle);
+    const bundleSha256 = createHash('sha256').update(JSON.stringify(verified)).digest('hex');
     return this.prisma.$transaction(async (tx) => {
       // All release replicas serialize imports on the transaction's connection.
       // No network calls to embedding providers occur inside this transaction.
       await tx.$queryRaw`SELECT pg_advisory_xact_lock(19260822, 430)::text`;
       const result: SeedResult = {
-        sourceRows: bundle.benchmarkTests.length,
-        createdBenchmarks: 0, createdTests: 0, existingTests: 0,
-        skippedDeletedTests: 0, createdDictionaryItems: 0,
+        sourceRows: verified.benchmarkTests.length,
+        unchanged: false,
+        removedBenchmarks: 0, removedTests: 0,
+        createdBenchmarks: 0, createdTests: 0, createdDictionaryItems: 0,
       };
-      const suiteRows = await tx.benchmark.findMany({ select: identitySelect });
-      const suites: Identity[] = [];
-      for (const suite of bundle.benchmarks) {
-        const existing = this.findIdentity(suiteRows, suite.name, suite.nameEn, 'benchmark');
-        if (existing) {
-          suites.push(existing);
-        } else {
-          const created = await tx.benchmark.create({ data: suite, select: identitySelect });
-          suiteRows.push(created);
-          suites.push(created);
-          result.createdBenchmarks += 1;
-        }
+      const lastImport = await tx.catalogSeedState.findUnique({ where: { id: 1 } });
+      if (lastImport?.bundleSha256 === bundleSha256) {
+        result.unchanged = true;
+        return result;
       }
 
-      const existingTests = await tx.benchmarkTest.findMany({
-        where: { benchmarkId: { in: [...new Set(suites.map(suite => suite.id))] } },
-        select: { ...identitySelect, benchmarkId: true },
-      });
+      result.removedTests = await tx.benchmarkTest.count();
+      result.removedBenchmarks = (await tx.benchmark.deleteMany({})).count;
+
+      const suites: Identity[] = [];
+      for (const suite of verified.benchmarks) {
+        const created = await tx.benchmark.create({ data: suite, select: identitySelect });
+        suites.push(created);
+        result.createdBenchmarks += 1;
+      }
+
       const dictionaries = new Map<string, Identity[]>();
-      for (const record of bundle.benchmarkTests) {
+      for (const record of verified.benchmarkTests) {
         const suite = suites[record.benchmarkIndex];
         const body = withoutNulls(record.body);
-        const existing = this.findIdentity(
-          existingTests.filter(test => test.benchmarkId === suite.id),
-          String(body.name), String(body.nameEn), `test at Excel row ${record.excelRow}`
-        );
-        if (suite.deletedAt || existing?.deletedAt) {
-          result.skippedDeletedTests += 1;
-          continue;
-        }
-        if (existing) {
-          result.existingTests += 1;
-          continue;
-        }
         body.suiteId = suite.id;
         // The supplied catalogue has not been approved as published. Validation
         // is searchable and lets the subsequent pgvector sync index new tests.
@@ -115,20 +107,28 @@ export class CatalogSeedService {
           body[field] = spec.many ? [...new Set(ids)] : ids[0];
         }
         const dto = await validateTest(body);
-        const created = await this.tests.createBenchmarkInTransaction(tx, dto);
-        existingTests.push({
-          id: created.id, name: created.name, nameEn: created.nameEn,
-          benchmarkId: suite.id, deletedAt: created.deletedAt,
-        });
+        await this.tests.createBenchmarkInTransaction(tx, dto);
         result.createdTests += 1;
       }
+      await tx.catalogSeedState.upsert({
+        where: { id: 1 },
+        create: {
+          id: 1, bundleSha256,
+          sourceSha256: verified.source.sha256,
+          catalogSha256: verified.source.catalogSha256,
+          manifestSha256: verified.source.manifestSha256,
+          sheet: verified.source.sheet,
+        },
+        update: {
+          bundleSha256,
+          sourceSha256: verified.source.sha256,
+          catalogSha256: verified.source.catalogSha256,
+          manifestSha256: verified.source.manifestSha256,
+          sheet: verified.source.sheet,
+          appliedAt: new Date(),
+        },
+      });
       return result;
     }, { maxWait: 60_000, timeout: 600_000, isolationLevel: 'ReadCommitted' });
-  }
-
-  private findIdentity(rows: Identity[], name: string, nameEn: string, context: string): Identity | undefined {
-    const matches = rows.filter(row => key(row.name) === key(name) || key(row.nameEn) === key(nameEn));
-    if (matches.length > 1) throw new Error(`Conflicting name/nameEn identities for ${context}: "${name}"`);
-    return matches[0];
   }
 }
