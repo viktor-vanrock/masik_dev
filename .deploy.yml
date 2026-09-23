@@ -67,3 +67,26 @@ deploy_prod:
     CI_PROJECT_NAMESPACE: rndbtoc/benchmark-catalog
     OC_SERVER: "https://api.advosp.sberdevices.ru:6443"
     OC_TOKEN: $OC_TOKEN
+
+deploy_redis_prod:
+  extends: .kube_deploy
+  stage: deploy
+  tags:
+    - p-deployer
+  rules:
+    - if: $CI_COMMIT_BRANCH == 'main'
+  when: manual
+  variables:
+    ENVIRONMENT: production
+    APP_NAME: benchmark-catalog-redis
+    APP_NAMESPACE: p-rndbtoc-projects
+    VERSION_IMAGE: "7.4-alpine"
+    CHART_DIR: ./helm
+    CHART_NAME: "."
+    CHART_REF: "master"
+    CHART_REPO: https://gitlab-ci-token:$CI_JOB_TOKEN@git.sberdevices.ru/rndml/devops/helm-template.git
+    CHART_VALUES: advosp-benchmark-catalog-redis-prod
+    VALUES_PATH: envs/advosp-benchmark-catalog-redis-prod.yml
+    CI_PROJECT_NAMESPACE: rndbtoc/benchmark-catalog
+    OC_SERVER: "https://api.advosp.sberdevices.ru:6443"
+    OC_TOKEN: $OC_TOKEN
