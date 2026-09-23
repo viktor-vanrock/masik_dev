@@ -6,9 +6,8 @@ image:
   command: ['sh']
   args: ['scripts/run-runtime.sh', 'serve']
 
-# Reuses the release image/tag: migrate, import missing catalogue records, then
-# embed missing/stale documents. Import failure blocks startup; embedding failure
-# allows text search and the API retries indexing in the background.
+# Reuses the release image/tag: migrate, replace a changed catalogue, then
+# embed missing/stale documents. Import or embedding failure blocks startup.
 initContainer:
   name: search-index
   image: {}

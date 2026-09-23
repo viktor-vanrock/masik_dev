@@ -73,7 +73,8 @@ describe('Catalogue deployment runtime', () => {
     const result = run(mode);
     expect(result.status).toBe(0);
     expect(result.commands).toEqual([
-      'run prisma:migrate:deploy', 'run catalog:sync:prod', 'run start:prod',
+      'run prisma:migrate:deploy', 'run catalog:sync:prod',
+      'run search:sync:prod', 'run start:prod',
     ]);
   });
 
@@ -90,20 +91,20 @@ describe('Catalogue deployment runtime', () => {
     expect(result.stderr).not.toContain('Embedding index unavailable');
   });
 
-  it('allows text search startup when only embedding indexing fails', () => {
-    const result = run('sync', 'search:sync:prod');
-    expect(result.status).toBe(0);
+  it.each(['sync', 'serve'])('stops %s when embedding indexing fails', (mode) => {
+    const result = run(mode, 'search:sync:prod');
+    expect(result.status).toBe(47);
     expect(result.commands).toEqual([
       'run prisma:migrate:deploy', 'run catalog:sync:prod', 'run search:sync:prod',
     ]);
-    expect(result.stderr).toContain('Embedding index unavailable; starting with text search');
   });
 
   it('propagates an API startup failure after a successful import', () => {
     const result = run('serve', 'start:prod');
     expect(result.status).toBe(47);
     expect(result.commands).toEqual([
-      'run prisma:migrate:deploy', 'run catalog:sync:prod', 'run start:prod',
+      'run prisma:migrate:deploy', 'run catalog:sync:prod',
+      'run search:sync:prod', 'run start:prod',
     ]);
   });
 

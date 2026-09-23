@@ -1,0 +1,13 @@
+// Records the last catalogue bundle committed by the deployment importer.
+// A single row prevents init and API containers from replacing the same data twice.
+model CatalogSeedState {
+  id             Int      @id @default(1) @db.SmallInt
+  bundleSha256   String   @map("bundle_sha256") @db.VarChar(64)
+  sourceSha256   String   @map("source_sha256") @db.VarChar(64)
+  catalogSha256  String   @map("catalog_sha256") @db.VarChar(64)
+  manifestSha256 String   @map("manifest_sha256") @db.VarChar(64)
+  sheet          String   @db.VarChar(255)
+  appliedAt      DateTime @default(now()) @map("applied_at") @db.Timestamptz(6)
+
+  @@map("catalog_seed_state")
+}
