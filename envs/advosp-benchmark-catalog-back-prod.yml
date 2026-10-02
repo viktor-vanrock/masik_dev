@@ -55,9 +55,12 @@ podAnnotations:
     {{- end -}}
   vault.hashicorp.com/agent-inject-secret-kafka-ca: 'pki_int_ca/issue/rndbtoc'
   vault.hashicorp.com/agent-inject-file-kafka-ca: 'kafka-ca.pem'
+  # Полная цепочка (промежуточный + корневой): с одним промежуточным Node
+  # не может проверить сертификат брокера (unable to get issuer certificate).
   vault.hashicorp.com/agent-inject-template-kafka-ca: |
     {{- with secret "pki_int_ca/issue/rndbtoc" "common_name=benchmark-catalog-back.p-rndbtoc" -}}
-    {{ .Data.issuing_ca }}
+    {{ range .Data.ca_chain }}{{ . }}
+    {{ end }}
     {{- end -}}
 
 service:
