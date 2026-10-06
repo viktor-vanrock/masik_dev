@@ -141,9 +141,17 @@ conversation и показывает `label` обычным сообщением
 
 ## Режим Factory и восстановление
 
-Factory по умолчанию использует `CATALOGUE_WORKFLOW=creation`. В этом режиме
+По умолчанию Factory использует `CATALOGUE_WORKFLOW=creation`. В этом режиме
 не создаются клиенты эмбеддингов/каталога и не запускается опрос старых Inventor
-endpoint'ов. Старый REST workflow доступен только с `CATALOGUE_WORKFLOW=legacy`.
+endpoint'ов. При `init.intent=create_new` WebSocket ведёт сценарий создания
+бенчмарка.
+Режим `CATALOGUE_WORKFLOW=legacy` включается явно и сохраняет старые
+REST-маршруты рекомендаций. Внутренний текстовый поиск только для этого режима
+принимает `POST /api/internal/v1/interviewer/benchmark-tests/search`
+с тем же межсервисным Bearer-токеном. Запрос содержит `query` и `top_k`, ответ —
+`retrieval_version` и `candidates`. `benchmark_id` обозначает ID теста;
+`dataset_id` содержит ID первого набора данных теста, а для теста без набора —
+явный служебный идентификатор `benchmark-test:<ID теста>`.
 `THIRD_PARTY_API_KEY` backend должен совпадать с `SERVICE_AUTH_TOKEN` Factory.
 
 При reconnect backend отправляет историю с уже отправленными user messages

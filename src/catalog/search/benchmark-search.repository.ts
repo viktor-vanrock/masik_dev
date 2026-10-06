@@ -275,6 +275,23 @@ export class BenchmarkSearchRepository {
     `);
   }
 
+  async findRepresentativeSubsets(testIds: readonly string[]): Promise<Array<{
+    testId: string;
+    id: string;
+    description: string;
+  }>> {
+    if (!testIds.length) return [];
+    return this.prisma.$queryRaw<Array<{ testId: string; id: string; description: string }>>(Prisma.sql`
+      SELECT DISTINCT ON (subsets."test_id")
+        subsets."test_id" AS "testId",
+        subsets."id",
+        concat_ws(' ', subsets."name", subsets."description") AS "description"
+      FROM "dataset_subsets" AS subsets
+      WHERE subsets."test_id" IN (${Prisma.join(testIds)})
+      ORDER BY subsets."test_id", subsets."sort_order", subsets."id"
+    `);
+  }
+
   private vectorLiteral(values: readonly number[]): string {
     if (
       0 === values.length ||
