@@ -83,6 +83,26 @@ export class BenchmarkSearchService {
     return this.result(rows, 'postgres-substring-v1', startedAt);
   }
 
+  async searchForLegacyInterviewer(query: string, topK: number) {
+    const rows = await this.repository.searchNaive(query, topK);
+    const subsets = await this.repository.findRepresentativeSubsets(rows.map((row) => row.benchmarkId));
+    const subsetByTest = new Map(subsets.map((subset) => [subset.testId, subset]));
+    return {
+      retrieval_version: 'postgres-substring-v1',
+      candidates: rows.map((row) => {
+        const subset = subsetByTest.get(row.benchmarkId);
+        return {
+          benchmark_id: row.benchmarkId,
+          // A prefixed fallback clearly marks tests with no dataset subset.
+          dataset_id: subset?.id ?? `benchmark-test:${row.benchmarkId}`,
+          score: Number(row.score),
+          benchmark_description: row.document.trim().slice(0, 4000) || row.benchmarkId,
+          dataset_description: subset?.description.trim().slice(0, 2000) ?? '',
+        };
+      }),
+    };
+  }
+
   private result(rows: SearchDocumentRow[], retrievalVersion: string, startedAt: number): BenchmarkRetrievalResult {
     return {
       candidates: rows.map((row) => ({

@@ -78,7 +78,8 @@ TLS проверяется; корпоративный CA задаётся че�
 
 Backend открывает `ws://agent-bench-factory:8000/ws/interviewer` с
 `Authorization: Bearer <THIRD_PARTY_API_KEY>`. Factory использует тот же секрет
-как `SERVICE_AUTH_TOKEN` и режим `CATALOGUE_WORKFLOW=creation`.
+как `SERVICE_AUTH_TOKEN`. По умолчанию используется режим
+`CATALOGUE_WORKFLOW=creation`; `legacy` включается явно.
 `init/create_new/history` восстанавливает диалог, `message` продолжает его,
 `question` уточняет требования, `result` возвращает текстовое ТЗ.
 Этот контракт не запускает Inventor и не утверждает, что задания уже созданы.
