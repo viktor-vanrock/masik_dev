@@ -1,4 +1,6 @@
 import { BeforeApplicationShutdown, Inject, Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { KafkaEnvType } from '@/configs/types';
 import { OutboxMessage } from '@/generated/prisma/client';
 import { ProducerService } from '../producer.service';
 import { IOutboxRepository } from './outbox.repository.interface';
@@ -31,14 +33,23 @@ export class OutboxPublisherService implements OnApplicationBootstrap, BeforeApp
    * Перед shutdown мы дождёмся её завершения.
    */
   private activeRun: Promise<void> | undefined;
+  private readonly enabled: boolean;
 
   constructor(
     @Inject(IOutboxRepository)
     private readonly outboxRepository: IOutboxRepository,
-    private readonly producer: ProducerService
-  ) {}
+    private readonly producer: ProducerService,
+    configService: ConfigService
+  ) {
+    this.enabled = configService.getOrThrow<KafkaEnvType>('kafka').enabled;
+  }
 
   onApplicationBootstrap() {
+    if (!this.enabled) {
+      this.logger.log('Outbox publisher is disabled');
+      return;
+    }
+
     this.stopped = false;
 
     this.scheduleNext(0);
@@ -121,6 +132,12 @@ export class OutboxPublisherService implements OnApplicationBootstrap, BeforeApp
   }
 
   private async publishMessage(message: OutboxMessage): Promise<void> {
+    if (!message.claimToken) {
+      this.logger.warn(
+        `Skipped Outbox message without a publish lease: eventId="${message.id}"`
+      );
+      return;
+    }
     try {
       const value = JSON.stringify(message.payload);
 
@@ -167,6 +184,7 @@ export class OutboxPublisherService implements OnApplicationBootstrap, BeforeApp
        */
       const markedAsPublished = await this.outboxRepository.markPublished({
         id: message.id,
+        claimToken: message.claimToken,
         publishedAt: new Date(),
       });
 
@@ -195,6 +213,7 @@ export class OutboxPublisherService implements OnApplicationBootstrap, BeforeApp
        */
       const markedAsFailed = await this.outboxRepository.markFailed({
         id: message.id,
+        claimToken: message.claimToken,
         availableAt,
         lastError: errorMessage,
       });

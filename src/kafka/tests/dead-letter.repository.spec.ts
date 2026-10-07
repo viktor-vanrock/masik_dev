@@ -36,6 +36,10 @@ describe('KafkaDeadLetterRepository', () => {
       'content-type': 'application/json',
     },
   } as const;
+  const deadLetter = {
+    topic: 'catalogue.recommendation.rerank.result.dlq.v2',
+    eventType: 'catalogue.recommendation.rerank.result.dead-lettered',
+  } as const;
 
   beforeEach(() => {
     jest.resetAllMocks();
@@ -52,6 +56,7 @@ describe('KafkaDeadLetterRepository', () => {
       message,
       error: 'Invalid JSON',
       maxAttempts: 5,
+      deadLetter,
     });
 
     expect(result).toEqual({
@@ -73,6 +78,7 @@ describe('KafkaDeadLetterRepository', () => {
       message,
       error: 'Invalid JSON',
       maxAttempts: 5,
+      deadLetter,
     });
 
     expect(result).toEqual({
@@ -102,6 +108,7 @@ describe('KafkaDeadLetterRepository', () => {
       message,
       error: 'Invalid JSON',
       maxAttempts: 5,
+      deadLetter,
     });
 
     expect(result).toEqual({

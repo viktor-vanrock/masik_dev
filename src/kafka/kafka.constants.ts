@@ -1,4 +1,16 @@
 export const KAFKA_TOPICS = {
+  /** Catalog commands consumed by Benchmark Service. Kafka key: aggregateId. */
+  benchmarkCommands: 'benchmark-service.commands.v1',
+
+  /**
+   * Benchmark Service produces versioned Test snapshots and tombstones.
+   * Kafka key: testId.
+   */
+  benchmarkEvents: 'benchmark-service.events.v1',
+
+  /** Poison Benchmark events that Catalog could not apply after retries. */
+  benchmarkEventsDeadLetter: 'catalog-service.benchmark-events.dlq.v1',
+
   /**
    * Catalogue производит команды, Interviewer их читает.
    * Kafka key: requestId.

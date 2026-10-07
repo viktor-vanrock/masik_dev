@@ -10,11 +10,13 @@ export type FindPendingOutboxMessagesParams = {
 
 export type MarkOutboxMessagePublishedParams = {
   id: string;
+  claimToken: string;
   publishedAt: Date;
 };
 
 export type MarkOutboxMessageFailedParams = {
   id: string;
+  claimToken: string;
 
   // Момент, после которого publisher сможет повторить отправку.
   availableAt: Date;
@@ -26,7 +28,7 @@ export type MarkOutboxMessageFailedParams = {
 
 export abstract class IOutboxRepository {
   /**
-   * Возвращает ещё не опубликованные события,
+   * Атомарно арендует и возвращает ещё не опубликованные события,
    * у которых наступило время следующей попытки.
    */
   abstract findPending(params: FindPendingOutboxMessagesParams): Promise<OutboxMessage[]>;

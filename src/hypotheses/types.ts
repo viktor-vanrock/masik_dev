@@ -15,6 +15,6 @@ export type HypothesisGenerationWithHypotheses =
 
 export type CreateGenerationParams = {
   conversationId: string;
-  benchmarkId: string;
+  testId: string;
   hypotheses: string[];
 };

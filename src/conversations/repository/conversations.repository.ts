@@ -34,8 +34,10 @@ export class ConversationsRepository implements IConversationsRepository {
   }
 
   async findAll(
-    queryParams: PaginationDto
+    queryParams: PaginationDto,
+    userId: string
   ): Promise<InfiniteDataResponseType<Conversation>> {
+    this.assertOwnerId(userId);
     const { page, limit } = queryParams;
 
     this.logger.debug(
@@ -46,11 +48,14 @@ export class ConversationsRepository implements IConversationsRepository {
 
     const [data, total] = await this.prisma.$transaction([
       this.prisma.conversation.findMany({
+        where: { userId },
         orderBy: { createdAt: 'desc' },
         skip,
         take: limit,
       }),
-      this.prisma.conversation.count(),
+      this.prisma.conversation.count({
+        where: { userId },
+      }),
     ]);
 
     this.logger.debug(
@@ -61,35 +66,58 @@ export class ConversationsRepository implements IConversationsRepository {
   }
 
   async findByIdWithMessages(
-    id: string
+    id: string,
+    userId: string
   ): Promise<Nullable<ConversationWithMessages>> {
-    return this.prisma.conversation.findUnique({
-      where: { id },
+    this.assertOwnerId(userId);
+    return this.prisma.conversation.findFirst({
+      where: { id, userId },
       include: conversationFullInclude,
     });
   }
 
-  async findById(id: string): Promise<Nullable<Conversation>> {
-    return this.prisma.conversation.findUnique({
-      where: { id },
+  async findById(id: string, userId: string): Promise<Nullable<Conversation>> {
+    this.assertOwnerId(userId);
+    return this.prisma.conversation.findFirst({
+      where: { id, userId },
     });
   }
 
+  private assertOwnerId(userId: string): void {
+    if (!userId) {
+      throw new Error('Conversation owner ID is required');
+    }
+  }
+
   async createMessage(data: CreateMessageInput): Promise<Message> {
-    return this.prisma.message.create({
-      data: {
-        conversationId: data.conversationId,
-        role: data.role,
-        kind: data.kind,
-        content: data.content,
-        optionId: data.optionId ?? null,
-        interviewState: data.interviewState ?? Prisma.DbNull,
-        options:
+    const message = {
+      ...(data.id ? { id: data.id } : {}),
+      conversationId: data.conversationId,
+      role: data.role,
+      kind: data.kind,
+      content: data.content,
+      optionId: data.optionId ?? null,
+      interviewState: data.interviewState ?? Prisma.DbNull,
+      options:
           data.options === undefined || null === data.options
             ? Prisma.JsonNull
             : data.options,
-      },
-    });
+    } satisfies Prisma.MessageUncheckedCreateInput;
+    if (data.id) {
+      return this.prisma.message.upsert({
+        where: { id: data.id, conversationId: data.conversationId },
+        create: message, update: {},
+      });
+    }
+    return this.prisma.message.create({ data: message });
+  }
+
+  getAgentContext(id: string) {
+    return this.prisma.conversation.findUnique({ where: { id }, select: { agentContext: true } });
+  }
+
+  updateAgentContext(id: string, context: Prisma.InputJsonObject): Promise<Conversation> {
+    return this.prisma.conversation.update({ where: { id }, data: { agentContext: context } });
   }
 
   async updateStatus(
@@ -109,6 +137,66 @@ export class ConversationsRepository implements IConversationsRepository {
     return this.prisma.conversation.update({
       where: { id },
       data: { intent },
+    });
+  }
+
+  async completeWithRecommendation(
+    id: string,
+    testId: string
+  ): Promise<boolean> {
+    return this.prisma.$transaction(async (transaction) => {
+      const transition = await transaction.conversation.updateMany({
+        where: { id, status: { not: ConversationStatus.completed } },
+        data: { status: ConversationStatus.completed },
+      });
+      if (0 === transition.count) return false;
+
+      await transaction.message.create({
+        data: {
+          conversationId: id,
+          role: 'user',
+          kind: 'recommendation_selected',
+          content: testId,
+          options: Prisma.JsonNull,
+        },
+      });
+
+      return true;
+    });
+  }
+
+  async beginBenchmarkCreation(
+    id: string,
+    expectedIntent: ConversationIntent | null,
+    rejectedTestId?: string
+  ): Promise<boolean> {
+    return this.prisma.$transaction(async (transaction) => {
+      const transition = await transaction.conversation.updateMany({
+        where: {
+          id,
+          intent: expectedIntent,
+          status: { not: ConversationStatus.completed },
+        },
+        data: {
+          intent: ConversationIntent.create_new,
+          status: ConversationStatus.active,
+        },
+      });
+      if (0 === transition.count) return false;
+
+      if (rejectedTestId) {
+        await transaction.message.create({
+          data: {
+            conversationId: id,
+            role: 'user',
+            kind: 'recommendation_rejected',
+            content: rejectedTestId,
+            options: Prisma.JsonNull,
+          },
+        });
+      }
+
+      return true;
     });
   }
 }

@@ -3,7 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { AgentEnvType } from '@/configs/types';
 import { RecommendationCandidateSnapshot } from './types';
 
-export type SelectedRecommendation = { benchmarkId: string; explanation: string };
+export type SelectedRecommendation = { testId: string; explanation: string };
 
 @Injectable()
 export class FactorySelectionService {
@@ -32,8 +32,8 @@ export class FactorySelectionService {
         `Recommendation selection without model: requestId="${requestId}", mode="mock", ` +
         `reason="agent_mode_mock", candidates=${candidates.length}`
       );
-      return candidates.slice(0, topK).map(({ benchmarkId }) => ({
-        benchmarkId, explanation: 'Mock: выбран из кандидатов каталога.',
+      return candidates.slice(0, topK).map(({ testId }) => ({
+        testId, explanation: 'Mock: выбран из кандидатов каталога.',
       }));
     }
     const url = this.config.selectionUrl
@@ -60,8 +60,8 @@ export class FactorySelectionService {
       },
       body: JSON.stringify({
         query, topK,
-        candidates: candidates.map(({ benchmarkId, document, score }) => ({
-          benchmarkId, document: document.slice(0, documentLimit), score,
+        candidates: candidates.map(({ testId, document, score }) => ({
+          benchmarkId: testId, document: document.slice(0, documentLimit), score,
         })),
       }),
       signal: AbortSignal.timeout(this.config.selectionTimeoutMs ?? 195_000),
@@ -83,7 +83,7 @@ export class FactorySelectionService {
       !Array.isArray(payload.recommendations) || payload.recommendations.length > topK) {
       throw new Error('Invalid Factory selection response');
     }
-    const allowed = new Set(candidates.map((candidate) => candidate.benchmarkId));
+    const allowed = new Set(candidates.map((candidate) => candidate.testId));
     const seen = new Set<string>();
     return payload.recommendations.map((item: unknown) => {
       if (!item || 'object' !== typeof item || !('benchmarkId' in item) ||
@@ -93,7 +93,7 @@ export class FactorySelectionService {
         throw new Error('Invalid Factory selected candidate');
       }
       seen.add(item.benchmarkId);
-      return { benchmarkId: item.benchmarkId, explanation: item.explanation.trim() };
+      return { testId: item.benchmarkId, explanation: item.explanation.trim() };
     });
   }
 }

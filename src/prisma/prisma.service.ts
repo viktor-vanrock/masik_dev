@@ -8,6 +8,8 @@ import { ConfigService } from '@nestjs/config';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { PrismaClient } from '@/generated/prisma/client';
 
+export const DATABASE_CONNECTION_TIMEOUT_MS = 1_000;
+
 @Injectable()
 export class PrismaService
   extends PrismaClient
@@ -21,6 +23,9 @@ export class PrismaService
 
     const adapter = new PrismaPg({
       connectionString,
+      // Expire pool waiters before Prisma's 2s transaction acquisition budget.
+      // This cancels acquisition in pg, preventing a late BEGIN after maxWait.
+      connectionTimeoutMillis: DATABASE_CONNECTION_TIMEOUT_MS,
     });
 
     super({

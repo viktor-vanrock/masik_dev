@@ -10,9 +10,11 @@ import {
   Patch,
   Post,
   Query,
+  Res,
 } from '@nestjs/common';
 import {
   ApiBadRequestResponse,
+  ApiAcceptedResponse,
   ApiConflictResponse,
   ApiCookieAuth,
   ApiCreatedResponse,
@@ -26,6 +28,10 @@ import {
   ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
 import { AUTH_COOKIE_NAME } from '@/auth/cookie/authCookie';
+import {
+  BenchmarkCommandReceiptDto,
+  isBenchmarkCommandReceipt,
+} from '@/benchmark-service/integration/benchmark-command-receipt.dto';
 import { Public } from '@/common/decorators/public.decorator';
 import { Roles } from '@/common/decorators/role.decorator';
 import { Role } from '@/common/enums/role.enum';
@@ -38,6 +44,7 @@ import {
 } from './dto/benchmarkResponse.dto';
 import { CreateBenchmarkDto } from './dto/createBenchmark.dto';
 import { UpdateBenchmarkDto } from './dto/updateBenchmark.dto';
+import type { Response } from 'express';
 
 @ApiTags('benchmarks')
 @ApiUnauthorizedResponse({ description: 'Missing or invalid JWT token' })
@@ -106,10 +113,21 @@ export class BenchmarkController {
     description: 'Benchmark suite created',
     type: BenchmarkResponseDto,
   })
+  @ApiAcceptedResponse({
+    description: 'Benchmark suite command queued in remote write mode',
+    type: BenchmarkCommandReceiptDto,
+  })
   @ApiBadRequestResponse({ description: 'Validation failed' })
   @ApiForbiddenResponse({ description: 'Insufficient role' })
-  async create(@Body() body: CreateBenchmarkDto) {
-    return await this.benchmarkService.create(body);
+  async create(
+    @Body() body: CreateBenchmarkDto,
+    @Res({ passthrough: true }) response: Response
+  ) {
+    const result = await this.benchmarkService.create(body);
+    if (isBenchmarkCommandReceipt(result)) {
+      response.status(HttpStatus.ACCEPTED);
+    }
+    return result;
   }
 
   @Roles(Role.Admin, Role.SuperUser)
@@ -124,14 +142,23 @@ export class BenchmarkController {
     description: 'Benchmark suite updated',
     type: BenchmarkResponseDto,
   })
+  @ApiAcceptedResponse({
+    description: 'Benchmark suite command queued in remote write mode',
+    type: BenchmarkCommandReceiptDto,
+  })
   @ApiBadRequestResponse({ description: 'Invalid UUID or validation failed' })
   @ApiForbiddenResponse({ description: 'Insufficient role' })
   @ApiNotFoundResponse({ description: 'Benchmark suite not found' })
   async updateById(
     @Param('id', new ParseUUIDPipe()) id: string,
-    @Body() body: UpdateBenchmarkDto
+    @Body() body: UpdateBenchmarkDto,
+    @Res({ passthrough: true }) response: Response
   ) {
-    return await this.benchmarkService.updateById(id, body);
+    const result = await this.benchmarkService.updateById(id, body);
+    if (isBenchmarkCommandReceipt(result)) {
+      response.status(HttpStatus.ACCEPTED);
+    }
+    return result;
   }
 
   @Roles(Role.Admin, Role.SuperUser)
@@ -144,11 +171,22 @@ export class BenchmarkController {
       'Restores a soft-deleted benchmark suite by clearing deletedAt. Requires Admin or SuperUser role. Idempotent: if the entity is already active, returns 200 with the current DTO.',
   })
   @ApiOkResponse({ description: 'Benchmark suite restored', type: BenchmarkResponseDto })
+  @ApiAcceptedResponse({
+    description: 'Benchmark suite restore command queued in remote write mode',
+    type: BenchmarkCommandReceiptDto,
+  })
   @ApiBadRequestResponse({ description: 'Invalid UUID' })
   @ApiForbiddenResponse({ description: 'Insufficient role' })
   @ApiNotFoundResponse({ description: 'Benchmark suite not found' })
-  async restoreById(@Param('id', new ParseUUIDPipe()) id: string) {
-    return await this.benchmarkService.restoreById(id);
+  async restoreById(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Res({ passthrough: true }) response: Response
+  ) {
+    const result = await this.benchmarkService.restoreById(id);
+    if (isBenchmarkCommandReceipt(result)) {
+      response.status(HttpStatus.ACCEPTED);
+    }
+    return result;
   }
 
   @Roles(Role.SuperUser)
@@ -161,13 +199,24 @@ export class BenchmarkController {
       'Marks benchmark suite as deleted via deletedAt. Requires SuperUser role. Fails with 409 if there are active BenchmarkTest items — reassign or delete them first.',
   })
   @ApiNoContentResponse({ description: 'Benchmark suite soft deleted' })
+  @ApiAcceptedResponse({
+    description: 'Benchmark suite delete command queued in remote write mode',
+    type: BenchmarkCommandReceiptDto,
+  })
   @ApiBadRequestResponse({ description: 'Invalid UUID' })
   @ApiForbiddenResponse({ description: 'Insufficient role' })
   @ApiNotFoundResponse({ description: 'Benchmark suite not found' })
   @ApiConflictResponse({
     description: 'Benchmark suite has active BenchmarkTest items',
   })
-  async softDeleteById(@Param('id', new ParseUUIDPipe()) id: string) {
-    return await this.benchmarkService.softDeleteById(id);
+  async softDeleteById(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Res({ passthrough: true }) response: Response
+  ) {
+    const result = await this.benchmarkService.softDeleteById(id);
+    if (isBenchmarkCommandReceipt(result)) {
+      response.status(HttpStatus.ACCEPTED);
+      return result;
+    }
   }
 }

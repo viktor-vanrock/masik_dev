@@ -1,36 +1,84 @@
-# Проверка гибридного поиска
+# Локальная проверка рекомендаций
 
-## Автоматические проверки
+> **Исторический документ.** Содержимое ниже фиксирует прежний этап/план и может описывать монолит, переходные таблицы, будущий Run или уже неактуальные команды. Для работы после разделения используйте [актуальную архитектуру](architecture.md), [локальный запуск](local-development.md) и [тестирование](testing.md). Не воспринимайте этот файл как текущий контракт.
 
-```sh
-npm install
-npm run prisma:generate
-npm test -- --runInBand
-npm run build
-```
+## Самый простой режим
 
-`hybrid-search.integration.spec.ts` запускает настоящий PostgreSQL/pgvector
-в PGlite без Docker: применяет SQL-миграции и выполняет production-запросы.
-Проверяются русская/английская морфология, объединение выдач, актуальность,
-размерности, удаления, параметры запроса и стабильный порядок.
-OAuth и GigaChat проверяются с подменой HTTP; реальные секреты не нужны.
-
-## Полный локальный сценарий
-
-Нужна PostgreSQL с pgvector и применёнными миграциями. Для автономной проверки:
+В `.env` оставьте:
 
 ```dotenv
 EMBEDDING_PROVIDER=mock
-EMBEDDING_MODEL=mock-hashed-bow-v1
-EMBEDDING_DIMENSIONS=1024
-EMBEDDING_SOURCE_DIMENSIONS=1024
-AGENT_MODE=mock
+RERANKER_PROVIDER=mock
 ```
 
-Оставьте `EMBEDDING_SPEC_ID` незаданным. Выполните `npm run search:reindex`,
-затем `npm run recommendations:smoke`. Последняя команда создаёт временные
-карточки, проверяет путь embedder -> pgvector + full-text -> RRF и удаляет их.
+Нужен только PostgreSQL с pgvector. После миграций и наполнения каталога
+перестройте поисковую проекцию:
 
-Для проверки реального GigaChat используйте `.env.example` и секреты из
-защищённого окружения. Перед запуском поиска обязательно перестройте индекс.
-Порядок внедрения описан в [рекомендациях](benchmark-recommendations.md).
+```bash
+npm run search:reindex
+```
+
+Затем запускайте backend и frontend обычным способом. Встроенные моки
+детерминированы: embedder делает нормализованный hashed bag-of-words вектор, а
+reranker считает пересечение слов и учитывает pgvector score.
+
+## Полный smoke-тест через PostgreSQL
+
+```bash
+npm run recommendations:smoke
+```
+
+Тест создаёт две опубликованные карточки, индексирует их, выполняет путь
+`mock embedder -> pgvector -> mock reranker`, проверяет медицинскую рекомендацию
+и удаляет временные данные. Kafka не нужна.
+
+## Проверка настоящего HTTP-контракта на локальном mock server
+
+Terminal 1:
+
+```bash
+npm run mock:ml
+```
+
+Terminal 2:
+
+```bash
+EMBEDDING_PROVIDER=openai-compatible \
+EMBEDDING_URL=http://localhost:8014/v1/embeddings \
+EMBEDDING_API_KEY=local \
+EMBEDDING_MODEL=Qwen/Qwen3-Embedding-8B \
+EMBEDDING_SPEC_ID=local-qwen-mock:benchmark-test-document-v1:dim-1536:l2 \
+RERANKER_PROVIDER=qwen-compatible \
+RERANKER_URL=http://localhost:8014/v1/rerank \
+RERANKER_API_KEY=local \
+RERANKER_MODEL=Qwen/Qwen3-Reranker-8B \
+npm run start:dev
+```
+
+Mock endpoint возвращает embedding длины 4096, поэтому здесь проверяется и
+реальная логика обрезки до 1536 с последующей L2-нормализацией. Reranker
+принимает служебную Qwen3-обёртку и возвращает `index/relevance_score`.
+
+## Переключение на dev/prod модели
+
+Меняются только ENV:
+
+```dotenv
+EMBEDDING_PROVIDER=openai-compatible
+EMBEDDING_URL=http://10.224.57.128:8004/v1/embeddings
+EMBEDDING_API_KEY=<secret>
+EMBEDDING_MODEL=Qwen/Qwen3-Embedding-8B
+EMBEDDING_SPEC_ID=Qwen-Qwen3-Embedding-8B:benchmark-test-document-v1:dim-1536:l2
+
+RERANKER_PROVIDER=qwen-compatible
+RERANKER_URL=http://10.224.142.115:8004/v1/rerank
+RERANKER_API_KEY=<secret>
+RERANKER_MODEL=Qwen/Qwen3-Reranker-8B
+```
+
+После смены `EMBEDDING_SPEC_ID` обязательно выполните `search:reindex`, потому
+что старые и новые векторы нельзя смешивать.
+
+Если reranker недоступен и `RERANKER_FALLBACK_TO_VECTOR=true`, пользователь
+получит кандидатов в порядке pgvector. Если недоступен embedder, запрос будет
+сохранён со статусом `failed`, после чего пользователь сможет повторить поиск.

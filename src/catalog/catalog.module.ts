@@ -1,46 +1,30 @@
 import { Module } from '@nestjs/common';
-import { BenchmarkController } from './benchmark/benchmark.controller';
-import { BenchmarkMapper } from './benchmark/benchmark.mapper';
-import { BenchmarkService } from './benchmark/benchmark.service';
-import { benchmarkRepositoryProvider } from './benchmark/repository/benchmark.repository.provider';
-import { BenchmarkTestController } from './benchmark-test/benchmark-test.controller';
-import { BenchmarkTestMapper } from './benchmark-test/benchmark-test.mapper';
-import { BenchmarkTestService } from './benchmark-test/benchmark-test.service';
-import { DictionaryValidator } from './benchmark-test/dictionary-validator';
-import { BenchmarkTestRepository } from './benchmark-test/repository/benchmark-test.repository';
-import { benchmarkTestRepositoryProvider } from './benchmark-test/repository/benchmark-test.repository.provider';
+import { BenchmarkCatalogBridgeModule } from '@/benchmark-service/benchmark-catalog-bridge.module';
+import { KafkaModule } from '@/kafka/kafka.module';
+import { CatalogEntryController } from './catalog-entry/catalog-entry.controller';
+import { CatalogEntryService } from './catalog-entry/catalog-entry.service';
 import { CatalogController } from './catalog-view/catalog.controller';
 import { CatalogService } from './catalog-view/catalog.service';
-import { catalogRepositoryProvider } from './catalog-view/repository/catalog.repository.provider';
+import { CatalogBenchmarkEventsConsumer } from './projection/catalog-benchmark-events.consumer';
+import { CatalogBenchmarkProjectionService } from './projection/catalog-benchmark-projection.service';
 import { BenchmarkSearchModule } from './search/benchmark-search.module';
-import { SettingsModule } from './settings/settings.module';
-
 
 @Module({
-  imports: [SettingsModule, BenchmarkSearchModule],
+  imports: [BenchmarkCatalogBridgeModule, BenchmarkSearchModule, KafkaModule],
   controllers: [
-    BenchmarkController,
     CatalogController,
-    BenchmarkTestController,
+    CatalogEntryController,
   ],
   providers: [
-    BenchmarkTestService,
-    BenchmarkTestMapper,
-    BenchmarkTestRepository,
-    benchmarkTestRepositoryProvider,
-    DictionaryValidator,
-    BenchmarkService,
-    BenchmarkMapper,
-    benchmarkRepositoryProvider,
+    CatalogEntryService,
     CatalogService,
-    catalogRepositoryProvider,
+    CatalogBenchmarkProjectionService,
+    CatalogBenchmarkEventsConsumer,
   ],
   exports: [
-    BenchmarkTestService,
-    BenchmarkService,
     CatalogService,
-    SettingsModule,
     BenchmarkSearchModule,
+    CatalogBenchmarkProjectionService,
   ],
 })
 export class CatalogModule {}

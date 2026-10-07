@@ -71,15 +71,6 @@ export async function withUniqueConflict<T>(
   }
 }
 
-export const ACTIVE_TEST_FILTER = {
-  deletedAt: null,
-  benchmark: { deletedAt: null },
-} as const;
-
-export const ACTIVE_SUBSET_FILTER = {
-  test: ACTIVE_TEST_FILTER,
-} as const;
-
 type DictionaryRowBase = {
   id: string;
   name: string;

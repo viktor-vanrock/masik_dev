@@ -3,23 +3,8 @@ replicaCount: 1
 image:
   repository: registry.sberdevices.ru/rndbtoc/benchmark-catalog/benchmark-catalog-back/benchmark-catalog-back
   pullPolicy: IfNotPresent
-  command: ['sh']
-  args: ['scripts/run-runtime.sh', 'serve']
-
-# Reuses the release image/tag: migrate, replace a changed catalogue, then
-# embed missing/stale documents. Import or embedding failure blocks startup.
-initContainer:
-  name: search-index
-  image: {}
-  command: ['sh']
-  args: ['scripts/run-runtime.sh', 'sync']
-  resources:
-    requests:
-      cpu: 50m
-      memory: 128Mi
-    limits:
-      cpu: 500m
-      memory: 512Mi
+  command: ['sh', '-c']
+  args: ['. /vault/secrets/config && export NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt && npm run prisma:migrate:deploy && npm run start:prod']
 
 imagePullSecrets:
   - name: gitlab-registry-secret

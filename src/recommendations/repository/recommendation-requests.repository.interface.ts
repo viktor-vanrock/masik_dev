@@ -19,6 +19,7 @@ export type CompleteRecommendationRequestInput = Readonly<{
   retrievalVersion: string;
   retrievalDurationMs: number;
   candidatePayload: readonly RecommendationCandidateSnapshot[];
+  rerankerVersion: string | null;
   resultPayload: readonly RecommendationResultItem[];
 }>;
 

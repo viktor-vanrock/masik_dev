@@ -18,19 +18,19 @@ export class RecommendationsRepository implements IRecommendationsRepository {
   async createMany(
     data: CreateRecommendationsInput
   ): Promise<Recommendation[]> {
-    const { conversationId, benchmarkIds } = data;
+    const { conversationId, testIds } = data;
 
     this.logger.debug(
-      `Creating recommendations: conversationId="${conversationId}", count=${benchmarkIds.length}`
+      `Creating recommendations: conversationId="${conversationId}", count=${testIds.length}`
     );
 
     await this.prisma.recommendation.createMany({
-      data: benchmarkIds.map((benchmarkId) => ({ conversationId, benchmarkId })),
+      data: testIds.map((testId) => ({ conversationId, testId })),
       skipDuplicates: true,
     });
 
     const recommendations = await this.prisma.recommendation.findMany({
-      where: { conversationId, benchmarkId: { in: benchmarkIds } },
+      where: { conversationId, testId: { in: testIds } },
     });
 
     this.logger.log(
@@ -71,22 +71,30 @@ export class RecommendationsRepository implements IRecommendationsRepository {
     });
   }
 
-  async findByConversationAndBenchmark(
+  async findByConversationAndTest(
     conversationId: string,
-    benchmarkId: string
+    testId: string
   ): Promise<Nullable<Recommendation>> {
     return this.prisma.recommendation.findUnique({
-      where: { conversationId_benchmarkId: { conversationId, benchmarkId } },
+      where: { conversationId_testId: { conversationId, testId } },
     });
   }
 
-  async updateStatus(
+  async updatePendingStatus(
     id: string,
     status: RecommendationStatus
-  ): Promise<Recommendation> {
-    return this.prisma.recommendation.update({
-      where: { id },
-      data: { status },
+  ): Promise<Nullable<Recommendation>> {
+    return this.prisma.$transaction(async (transaction) => {
+      const transition = await transaction.recommendation.updateMany({
+        where: { id, status: RecommendationStatus.pending },
+        data: { status },
+      });
+
+      if (0 === transition.count) return null;
+
+      return transaction.recommendation.findUniqueOrThrow({
+        where: { id },
+      });
     });
   }
 }

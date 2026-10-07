@@ -9,15 +9,30 @@ const parseMode = (value: string | undefined): AgentMode => {
     throw new Error('AGENT_MODE must be either "mock" or "ws".');
   }
 
-  return 'ws';
+  return 'production' === process.env.NODE_ENV ? 'ws' : 'mock';
 };
 
 export default registerAs('agent', (): AgentEnvType => ({
   mode: parseMode(process.env.AGENT_MODE),
-  wsUrl: process.env.THIRD_PARTY_WS_URL ?? 'ws://agent-bench-factory:8000/ws/interviewer',
-  selectionUrl: process.env.FACTORY_SELECTION_URL?.trim(),
+  wsUrl: process.env.THIRD_PARTY_WS_URL ?? '',
+  selectionUrl: process.env.FACTORY_SELECTION_URL?.trim() || undefined,
   selectionTimeoutMs: parseIntWithFallback(process.env.FACTORY_SELECTION_TIMEOUT_MS, 195_000),
-  apiKey: process.env.THIRD_PARTY_API_KEY?.trim() ?? '',
+  apiKey: process.env.THIRD_PARTY_API_KEY ?? '',
+  maxActiveSessions: parseIntWithFallback(
+    process.env.AGENT_MAX_ACTIVE_SESSIONS, 200
+  ),
+  maxPendingMessagesPerSession: parseIntWithFallback(
+    process.env.AGENT_MAX_PENDING_MESSAGES_PER_SESSION, 32
+  ),
+  maxBufferedBytesPerSession: parseIntWithFallback(
+    process.env.AGENT_MAX_BUFFERED_BYTES_PER_SESSION, 1_048_576
+  ),
+  maxPayloadBytes: parseIntWithFallback(
+    process.env.AGENT_MAX_PAYLOAD_BYTES, 1_048_576
+  ),
+  sessionIdleTimeoutMs: parseIntWithFallback(
+    process.env.AGENT_SESSION_IDLE_TIMEOUT_MS, 1_800_000
+  ),
   reconnectInitialDelayMs: parseIntWithFallback(
     process.env.AGENT_RECONNECT_INITIAL_DELAY_MS, 500
   ),

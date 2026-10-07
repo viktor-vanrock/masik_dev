@@ -20,7 +20,7 @@ export class HealthController {
 
   @Get('ready')
   @ApiOperation({
-    summary: 'PostgreSQL, pgvector and search index readiness probe',
+    summary: 'PostgreSQL and pgvector readiness with search index diagnostics',
   })
   async readiness(
     @Res({ passthrough: true }) response: Response

@@ -1,4 +1,11 @@
-import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  Logger,
+  NotFoundException,
+} from '@nestjs/common';
+import { BenchmarkCommandOutboxService } from '@/benchmark-service/integration/benchmark-command-outbox.service';
+import { publishedCatalogEntryWhere } from '@/catalog/catalog-entry/catalog-entry.visibility';
 import { PaginationDto } from '@/common/dtos/paginationDto.dto';
 import { SortDirection } from '@/common/enums/sortDirection.enum';
 import { InfiniteDataResponseType } from '@/common/types/infiniteDataResponse.type';
@@ -12,13 +19,19 @@ import { CreateMetricDefinitionDto } from '../dto/create-metric-definition.dto';
 import { CreateMetricResultDto } from '../dto/create-metric-result.dto';
 import { CreateModelDto } from '../dto/create-model.dto';
 import { UpdateMetricDefinitionDto } from '../dto/update-metric-definition.dto';
+import { MetricsTestReferenceService } from './metrics-test-reference.service';
 import { IMetricsRepository } from './metrics.repository.interface';
+import type { MetricUsage } from './metrics.repository.interface';
 
 @Injectable()
 export class MetricsRepository implements IMetricsRepository {
   private readonly logger = new Logger(MetricsRepository.name);
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly benchmarkCommands: BenchmarkCommandOutboxService,
+    private readonly testReferences: MetricsTestReferenceService
+  ) {}
 
   async findAllMetrics(
     queryParams: PaginationDto
@@ -154,6 +167,10 @@ export class MetricsRepository implements IMetricsRepository {
     this.logger.log(`Metric definition deleted: id="${id}"`);
   }
 
+  async findMetricUsageById(id: string): Promise<Nullable<MetricUsage>> {
+    return this.testReferences.findMetricUsageById(id);
+  }
+
   async existsPriority(priorityId: string): Promise<boolean> {
     const found = await this.prisma.metricPriorityLookup.findUnique({
       where: { id: priorityId },
@@ -256,116 +273,59 @@ export class MetricsRepository implements IMetricsRepository {
   }
 
   async createMetricResult(data: CreateMetricResultDto) {
+    data = { ...data, testId: data.testId.toLowerCase(), metricId: data.metricId.toLowerCase() };
     this.logger.debug(
       `Creating metric result: testId="${data.testId}", metricId="${data.metricId}", modelId="${data.modelId}"`
     );
 
-    const test = await this.prisma.benchmarkTest.findFirst({
-      where: {
-        id: data.testId,
-        deletedAt: null,
-        benchmark: {
-          deletedAt: null,
-        },
-      },
-      select: {
-        id: true,
-        benchmarkId: true,
-      },
-    });
-
-    if (!test) {
-      this.logger.warn(
-        `Cannot create metric result: benchmark test id="${data.testId}" was not found or was deleted`
-      );
-
-      throw new NotFoundException(
-        `Benchmark test with id "${data.testId}" was not found`
-      );
-    }
-
-    if (data.subsetId) {
-      const subset = await this.prisma.datasetSubset.findFirst({
-        where: {
-          id: data.subsetId,
+    const result = await this.prisma.$transaction(async (tx) => {
+      await this.benchmarkCommands.lockTestWrites(tx, data.testId);
+      await this.benchmarkCommands.assertNoPendingTestMutation(tx, data.testId);
+      const test = await this.testReferences.findActiveTestTarget(data.testId, tx);
+      if (!test) {
+        throw new NotFoundException(
+          `Benchmark test with id "${data.testId}" was not found`
+        );
+      }
+      if (!test.metricIds.includes(data.metricId)) {
+        throw new BadRequestException(
+          `Metric with id "${data.metricId}" is not assigned to Test "${data.testId}"`
+        );
+      }
+      const previousResultCount = await tx.metricResult.count({
+        where: { testId: data.testId },
+      });
+      const created = await tx.metricResult.create({
+        data: {
+          benchmarkId: test.benchmarkId,
           testId: data.testId,
+          metricId: data.metricId,
+          modelId: data.modelId,
+          value: data.value,
+          rawValue: data.rawValue,
+          obtainedAt: data.obtainedAt ? new Date(data.obtainedAt) : new Date(),
+          importSource: data.importSource,
+          metadata: (data.metadata ?? {}) as Prisma.InputJsonValue,
         },
-        select: {
-          id: true,
+        include: {
+          metric: {
+            include: {
+              priority: true,
+              direction: true,
+            },
+          },
+          model: true,
         },
       });
 
-      if (!subset) {
-        this.logger.warn(
-          `Cannot create metric result: subset id="${data.subsetId}" was not found for test id="${data.testId}"`
-        );
-
-        throw new NotFoundException(
-          `Dataset subset with id "${data.subsetId}" was not found for benchmark test "${data.testId}"`
+      if (0 === previousResultCount) {
+        await this.benchmarkCommands.testSpecificationLocked(
+          tx,
+          test,
+          created.id
         );
       }
-    }
-
-    const result = await this.prisma.metricResult.create({
-      data: {
-        benchmark: {
-          connect: {
-            id: test.benchmarkId,
-          },
-        },
-        test: {
-          connect: {
-            id: data.testId,
-          },
-        },
-        subset: data.subsetId
-          ? {
-            connect: {
-              id: data.subsetId,
-            },
-          }
-          : undefined,
-        metric: {
-          connect: {
-            id: data.metricId,
-          },
-        },
-        model: {
-          connect: {
-            id: data.modelId,
-          },
-        },
-        value: data.value,
-        rawValue: data.rawValue,
-        obtainedAt: data.obtainedAt ? new Date(data.obtainedAt) : new Date(),
-        importSource: data.importSource,
-        metadata: (data.metadata ?? {}) as Prisma.InputJsonValue,
-      },
-      include: {
-        metric: {
-          include: {
-            priority: true,
-            direction: true,
-          },
-        },
-        model: true,
-        test: true,
-      },
-    });
-
-    await this.prisma.benchmarkTestMetric.upsert({
-      where: {
-        testId_metricId: {
-          testId: data.testId,
-          metricId: data.metricId,
-        },
-      },
-      update: {},
-      create: {
-        testId: data.testId,
-        metricId: data.metricId,
-        sortOrder: 0,
-      },
+      return created;
     });
 
     this.logger.log(
@@ -375,10 +335,21 @@ export class MetricsRepository implements IMetricsRepository {
     return result;
   }
 
+  async isPublishedTest(testId: string): Promise<boolean> {
+    testId = testId.toLowerCase();
+    const catalogEntry = await this.prisma.catalogEntry.findFirst({
+      where: { testId, ...publishedCatalogEntryWhere },
+      select: { id: true },
+    });
+    if (!catalogEntry) return false;
+    return Boolean(await this.testReferences.findActiveTestTarget(testId));
+  }
+
   async findMetricResultsByTestId(
     testId: string,
     queryParams: PaginationDto
   ): Promise<InfiniteDataResponseType<MetricResult>> {
+    testId = testId.toLowerCase();
     const {
       search,
       page,
@@ -391,9 +362,7 @@ export class MetricsRepository implements IMetricsRepository {
       `Fetching metric results: testId="${testId}", page=${page}, limit=${limit}, search="${search ?? ''}", sortColumn="${sortColumn ?? ''}", sortDirection="${sortDirection}"`
     );
 
-    const where: Prisma.MetricResultWhereInput = {
-      testId,
-    };
+    const where: Prisma.MetricResultWhereInput = { testId };
 
     if (search) {
       where.OR = [
@@ -482,8 +451,6 @@ export class MetricsRepository implements IMetricsRepository {
       minValue: data.minValue ?? null,
       maxValue: data.maxValue ?? null,
       targetValue: data.targetValue ?? null,
-      evaluationLogic: data.evaluationLogic ?? null,
-      requiredGigaChatQualityLevel: data.requiredGigaChatQualityLevel ?? null,
       metadata: (data.metadata ?? {}) as Prisma.InputJsonValue,
     };
   }
@@ -519,14 +486,6 @@ export class MetricsRepository implements IMetricsRepository {
 
     if (data.targetValue !== undefined) {
       input.targetValue = data.targetValue;
-    }
-
-    if (data.evaluationLogic !== undefined) {
-      input.evaluationLogic = data.evaluationLogic;
-    }
-
-    if (data.requiredGigaChatQualityLevel !== undefined) {
-      input.requiredGigaChatQualityLevel = data.requiredGigaChatQualityLevel;
     }
 
     if (data.metadata !== undefined) {

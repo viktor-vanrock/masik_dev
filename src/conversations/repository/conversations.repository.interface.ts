@@ -11,13 +11,14 @@ import {
 import { ConversationWithMessages } from '../types';
 
 export type CreateMessageInput = {
+  id?: string;
   conversationId: string;
   role: 'agent' | 'user';
   kind: MessageKind;
   content: string;
   optionId?: string | null;
   options?: Prisma.InputJsonValue | null;
-  interviewState?: Record<string, string> | null;
+  interviewState?: Prisma.InputJsonValue | null;
 };
 
 export abstract class IConversationsRepository {
@@ -25,15 +26,24 @@ export abstract class IConversationsRepository {
 
   abstract findAll(
     query: PaginationDto,
+    userId: string,
   ): Promise<InfiniteDataResponseType<Conversation>>;
 
   abstract findByIdWithMessages(
     id: string,
+    userId: string,
   ): Promise<Nullable<ConversationWithMessages>>;
 
-  abstract findById(id: string): Promise<Nullable<Conversation>>;
+  abstract findById(
+    id: string,
+    userId: string,
+  ): Promise<Nullable<Conversation>>;
 
   abstract createMessage(data: CreateMessageInput): Promise<Message>;
+
+  /** Service-token-only context access; public reads always require owner ID. */
+  abstract getAgentContext(id: string): Promise<{ agentContext: Prisma.JsonValue | null } | null>;
+  abstract updateAgentContext(id: string, context: Prisma.InputJsonObject): Promise<Conversation>;
 
   abstract updateStatus(
     id: string,
@@ -44,4 +54,15 @@ export abstract class IConversationsRepository {
     id: string,
     intent: ConversationIntent | null,
   ): Promise<Conversation>;
+
+  abstract completeWithRecommendation(
+    id: string,
+    testId: string,
+  ): Promise<boolean>;
+
+  abstract beginBenchmarkCreation(
+    id: string,
+    expectedIntent: ConversationIntent | null,
+    rejectedTestId?: string,
+  ): Promise<boolean>;
 }

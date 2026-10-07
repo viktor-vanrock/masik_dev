@@ -2,6 +2,7 @@ import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import {
   IsDateString,
+  IsEmpty,
   IsNotEmpty,
   IsNumber,
   IsObject,
@@ -12,17 +13,45 @@ import {
 } from 'class-validator';
 
 export class CreateMetricResultDto {
+  @ApiPropertyOptional({
+    deprecated: true,
+    type: String,
+    format: 'uuid',
+    description: 'Run is not part of the current domain model.',
+  })
+  @IsEmpty({
+    message: 'runId is not supported: Run is not implemented',
+  })
+  runId?: never;
+
   @ApiProperty({ example: 'postman-mmlu-ru-math-123' })
   @IsString()
   @IsNotEmpty()
   @MaxLength(160)
   testId!: string;
 
-  @ApiPropertyOptional({ example: 'postman-mmlu-ru-math-subset-123' })
-  @IsOptional()
-  @IsString()
-  @MaxLength(160)
-  subsetId?: string;
+  @ApiPropertyOptional({
+    deprecated: true,
+    type: String,
+    format: 'uuid',
+    description:
+      'DatasetSubsample-level results are not supported. MetricResult belongs to Test.',
+  })
+  @IsEmpty({
+    message: 'subsetId is not supported: MetricResult belongs to Test',
+  })
+  subsetId?: never;
+
+  @ApiPropertyOptional({
+    type: String,
+    format: 'uuid',
+    description:
+      'DatasetSubsample-level results are not supported. MetricResult belongs to Test.',
+  })
+  @IsEmpty({
+    message: 'subsampleId is not supported: MetricResult belongs to Test',
+  })
+  subsampleId?: never;
 
   @ApiProperty({ example: '5e2f13fb-7d3d-4c7a-8e48-854d1a57f1d6' })
   @IsUUID()
@@ -54,7 +83,7 @@ export class CreateMetricResultDto {
   @IsString()
   importSource?: string;
 
-  @ApiPropertyOptional({ example: { run: 'local' } })
+  @ApiPropertyOptional({ example: { source: 'manual' } })
   @IsOptional()
   @IsObject()
   metadata?: Record<string, unknown>;

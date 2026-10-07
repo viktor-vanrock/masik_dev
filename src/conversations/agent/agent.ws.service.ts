@@ -4,6 +4,8 @@ import {
   Logger,
   OnModuleDestroy,
   OnModuleInit,
+  PayloadTooLargeException,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import WebSocket, { type RawData } from 'ws';
@@ -12,6 +14,7 @@ import type {
   AgentInitPayload,
   AgentMessagePayload,
   AgentOutgoingPayload,
+  HistoryEntry,
 } from '../types';
 import type {
   AgentMessageCallback,
@@ -24,6 +27,8 @@ export type SessionState = {
   emitter: EventEmitter;
   /** буфер сообщений, отправленных до открытия соединения */
   pending: AgentOutgoingPayload[];
+  /** размер pending в UTF-8 байтах, чтобы очередь была ограничена не только числом */
+  pendingBytes: number;
   /** Последний init нужен для восстановления контекста на новом WS. */
   lastInit: AgentInitPayload | null;
   /** Отличает первое открытие сокета от сетевого reconnect. */
@@ -36,6 +41,8 @@ export type SessionState = {
   heartbeatInterval: Nullable<NodeJS.Timeout>;
   /** таймер ожидания pong */
   heartbeatTimeout: Nullable<NodeJS.Timeout>;
+  /** закрывает забытые интерактивные сессии без активности */
+  idleTimeout: Nullable<NodeJS.Timeout>;
   /** флаг — пользователь сам закрыл сессию, reconnect не нужен */
   closedByUser: boolean;
 };
@@ -45,6 +52,7 @@ export class AgentWsService
 implements IAgentService, OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(AgentWsService.name);
   private readonly sessions = new Map<string, SessionState>();
+  private readonly unpersisted = new Map<string, Map<string, HistoryEntry>>();
   private agentConfig!: AgentEnvType;
 
   constructor(private readonly configService: ConfigService) {}
@@ -79,20 +87,40 @@ implements IAgentService, OnModuleInit, OnModuleDestroy {
       return;
     }
 
+    if (!this.agentConfig.wsUrl) {
+      throw new ServiceUnavailableException(
+        'Interviewer WebSocket is not configured'
+      );
+    }
+
+    if (this.sessions.size >= this.agentConfig.maxActiveSessions) {
+      this.logger.warn(
+        'Interviewer capacity exhausted: ' +
+        `activeSessions=${this.sessions.size}, ` +
+        `limit=${this.agentConfig.maxActiveSessions}`
+      );
+      throw new ServiceUnavailableException(
+        'Interviewer is at capacity; retry later'
+      );
+    }
+
     const session: SessionState = {
       ws: null,
       emitter: new EventEmitter(),
       pending: [],
+      pendingBytes: 0,
       lastInit: null,
       openedOnce: false,
       reconnectAttempt: 0,
       reconnectTimer: null,
       heartbeatInterval: null,
       heartbeatTimeout: null,
+      idleTimeout: null,
       closedByUser: false,
     };
 
     this.sessions.set(conversationId, session);
+    this.resetIdleTimeout(conversationId);
     this.openSocket(conversationId);
   }
 
@@ -107,8 +135,8 @@ implements IAgentService, OnModuleInit, OnModuleDestroy {
       );
       return;
     }
-    // One consumer persists each response. Reconnecting the browser replaces
-    // its callback instead of persisting the same response multiple times.
+    // У conversation ровно один актуальный потребитель. При reconnect браузера
+    // заменяем callback, иначе один ответ Interviewer обрабатывается N раз.
     session.emitter.removeAllListeners('message');
     session.emitter.on('message', callback);
   }
@@ -122,18 +150,75 @@ implements IAgentService, OnModuleInit, OnModuleDestroy {
       return;
     }
 
-    if ('init' === data.type) {
-      session.lastInit = { ...data, history: [...data.history] };
+    let serialized: string;
+    try {
+      serialized = this.serializePayload(data);
+    } catch (error) {
+      this.failSession(conversationId, this.errorMessage(error));
+      throw error;
     }
 
     if (session.ws && session.ws.readyState === WebSocket.OPEN) {
-      this.rememberUserMessage(session, data);
-      this.rawSend(session.ws, data, conversationId);
+      try {
+        this.assertTransportCapacity(session.ws, serialized, conversationId);
+        this.rawSend(session.ws, serialized, conversationId);
+      } catch (error) {
+        this.failSession(conversationId, this.errorMessage(error));
+        throw error;
+      }
+      if ('init' === data.type) session.lastInit = data;
+      if ('message' === data.type) {
+        this.rememberHistory(conversationId, { role: 'user', content: data.content });
+      }
+      this.resetIdleTimeout(conversationId);
       return;
     }
 
     // CONNECTING / CLOSING / null — кладём в буфер, отправим на 'open'
+    const payloadBytes = Buffer.byteLength(serialized);
+    if (
+      session.pending.length >=
+        this.agentConfig.maxPendingMessagesPerSession ||
+      session.pendingBytes + payloadBytes >
+        this.agentConfig.maxBufferedBytesPerSession
+    ) {
+      this.logger.warn(
+        'Interviewer pending queue exhausted: ' +
+        `conversationId="${conversationId}", ` +
+        `messages=${session.pending.length}, bytes=${session.pendingBytes}`
+      );
+      const error = new ServiceUnavailableException(
+        'Interviewer session queue is full; retry later'
+      );
+      this.failSession(conversationId, error.message);
+      throw error;
+    }
+
     session.pending.push(data);
+    session.pendingBytes += payloadBytes;
+    if ('init' === data.type) session.lastInit = data;
+    this.resetIdleTimeout(conversationId);
+  }
+
+  getLoadSnapshot(): {
+    activeSessions: number;
+    pendingMessages: number;
+    pendingBytes: number;
+    maxActiveSessions: number;
+  } {
+    let pendingMessages = 0;
+    let pendingBytes = 0;
+    for (const session of this.sessions.values()) {
+      pendingMessages += session.pending.length;
+      pendingBytes += session.pendingBytes;
+    }
+
+    return {
+      activeSessions: this.sessions.size,
+      pendingMessages,
+      pendingBytes,
+      maxActiveSessions: this.agentConfig.maxActiveSessions,
+    };
   }
 
   close(conversationId: string): void {
@@ -152,11 +237,13 @@ implements IAgentService, OnModuleInit, OnModuleDestroy {
     if (session.ws) {
       try {
         session.ws.removeAllListeners();
-        if (
-          session.ws.readyState === WebSocket.OPEN
-          || session.ws.readyState === WebSocket.CONNECTING
-        ) {
+        if (session.ws.readyState === WebSocket.OPEN) {
           session.ws.close(1000, 'client_closed');
+        } else if (session.ws.readyState === WebSocket.CONNECTING) {
+          // ws emits an Error when a handshake is aborted. Keep a terminal
+          // listener so application shutdown cannot produce an unhandled event.
+          session.ws.once('error', () => undefined);
+          session.ws.terminate();
         }
       } catch (error) {
         this.logger.warn(
@@ -166,7 +253,16 @@ implements IAgentService, OnModuleInit, OnModuleDestroy {
     }
 
     this.sessions.delete(conversationId);
+    this.unpersisted.delete(conversationId);
     this.logger.log(`WS session closed: conversationId="${conversationId}"`);
+  }
+
+  acknowledgeMessage(conversationId: string, eventId: string): void {
+    const received = this.unpersisted.get(conversationId);
+    const entry = received?.get(eventId);
+    if (entry) entry.id = eventId;
+    received?.delete(eventId);
+    if (0 === received?.size) this.unpersisted.delete(conversationId);
   }
 
   // ----------------------------------------------------------------------
@@ -178,12 +274,6 @@ implements IAgentService, OnModuleInit, OnModuleDestroy {
     if (!session || session.closedByUser) return;
 
     const url = this.agentConfig.wsUrl;
-    if (!url) {
-      this.logger.error(
-        `Cannot open WS for conversationId="${conversationId}" — THIRD_PARTY_WS_URL is empty`
-      );
-      return;
-    }
 
     let ws: WebSocket;
     try {
@@ -192,6 +282,8 @@ implements IAgentService, OnModuleInit, OnModuleDestroy {
           ? { Authorization: `Bearer ${this.agentConfig.apiKey}` }
           : undefined,
         handshakeTimeout: 10_000,
+        maxPayload: this.agentConfig.maxPayloadBytes,
+        perMessageDeflate: false,
       });
     } catch (error) {
       this.logger.error(
@@ -203,17 +295,26 @@ implements IAgentService, OnModuleInit, OnModuleDestroy {
 
     session.ws = ws;
 
-    ws.on('open', () => this.onSocketOpen(conversationId));
-    ws.on('message', (raw) => this.onSocketMessage(conversationId, raw));
-    ws.on('pong', () => this.onPong(conversationId));
+    const isCurrentSocket = () => this.sessions.get(conversationId) === session &&
+      session.ws === ws && !session.closedByUser;
+    ws.on('open', () => {
+      if (isCurrentSocket()) this.onSocketOpen(conversationId);
+    });
+    ws.on('message', (raw) => {
+      if (isCurrentSocket()) this.onSocketMessage(conversationId, raw);
+    });
+    ws.on('pong', () => {
+      if (isCurrentSocket()) this.onPong(conversationId);
+    });
     ws.on('error', (err) => {
+      if (!isCurrentSocket()) return;
       this.logger.warn(
         `WS error for conversationId="${conversationId}": ${this.errorMessage(err)}`
       );
     });
-    ws.on('close', (code, reason) =>
-      this.onSocketClose(conversationId, code, reason?.toString() ?? '')
-    );
+    ws.on('close', (code) => {
+      if (isCurrentSocket()) this.onSocketClose(conversationId, code);
+    });
   }
 
   private onSocketOpen(conversationId: string): void {
@@ -221,7 +322,7 @@ implements IAgentService, OnModuleInit, OnModuleDestroy {
     if (!session || !session.ws) return;
 
     this.logger.log(`WS open: conversationId="${conversationId}"`);
-    session.reconnectAttempt = 0;
+    this.resetIdleTimeout(conversationId);
 
     const isReconnect = session.openedOnce;
     session.openedOnce = true;
@@ -232,14 +333,19 @@ implements IAgentService, OnModuleInit, OnModuleDestroy {
       (payload) => 'init' === payload.type
     );
     if (isReconnect && session.lastInit && !hasPendingInit) {
-      this.rawSend(session.ws, session.lastInit, conversationId);
+      if (!this.tryRawSend(session.ws, session.lastInit, conversationId)) {
+        return;
+      }
     }
 
     // flush буфер
     const drained = session.pending.splice(0, session.pending.length);
+    session.pendingBytes = 0;
     for (const payload of drained) {
-      this.rememberUserMessage(session, payload);
-      this.rawSend(session.ws, payload, conversationId);
+      if (!this.tryRawSend(session.ws, payload, conversationId)) return;
+      if ('message' === payload.type) {
+        if (!this.rememberHistory(conversationId, { role: 'user', content: payload.content })) return;
+      }
     }
 
     this.startHeartbeat(conversationId);
@@ -265,30 +371,64 @@ implements IAgentService, OnModuleInit, OnModuleDestroy {
       return;
     }
 
-    if (!this.isAgentMessagePayload(parsed)) {
+    const payload = this.parseAgentMessagePayload(parsed);
+    if (!payload) {
       this.logger.warn(
         `WS payload invalid shape for conversationId="${conversationId}"`
       );
       return;
     }
 
-    if (session.lastInit && (parsed.type === AgentMessageType.Question || parsed.type === AgentMessageType.Result)) {
-      session.lastInit = { ...session.lastInit,
-        history: [...session.lastInit.history, { role: 'agent', content: parsed.content }] };
+    const isReplay = Boolean(payload.eventId && (
+      session.lastInit?.history.some((entry) => entry.id === payload.eventId) ||
+      this.unpersisted.get(conversationId)?.has(payload.eventId)
+    ));
+    // An open socket, heartbeat or replay does not prove a usable session.
+    // Reset the failure budget only after new, validated application output.
+    if (AgentMessageType.Error !== payload.type && !isReplay) session.reconnectAttempt = 0;
+    this.resetIdleTimeout(conversationId);
+    if ((AgentMessageType.Question === payload.type || AgentMessageType.Result === payload.type ||
+        AgentMessageType.Message === payload.type || AgentMessageType.Recommendations === payload.type) &&
+        !isReplay) {
+      const entry: HistoryEntry = { role: 'agent', content: payload.content };
+      if (payload.eventId) {
+        const received = this.unpersisted.get(conversationId) ?? new Map<string, HistoryEntry>();
+        received.set(payload.eventId, entry);
+        this.unpersisted.set(conversationId, received);
+      }
+      if (!this.rememberHistory(conversationId, entry)) return;
     }
-    session.emitter.emit('message', parsed);
+    session.emitter.emit('message', payload);
+  }
+
+  private rememberHistory(
+    conversationId: string,
+    entry: AgentInitPayload['history'][number]
+  ): boolean {
+    const session = this.sessions.get(conversationId);
+    if (!session?.lastInit) return true;
+    const next = { ...session.lastInit, history: [...session.lastInit.history, entry] };
+    try {
+      // Reconnect must replay the latest answers/state without growing an
+      // unbounded in-memory history or bypassing the normal payload limit.
+      this.serializePayload(next);
+      session.lastInit = next;
+      return true;
+    } catch (error) {
+      this.failSession(conversationId, this.errorMessage(error));
+      return false;
+    }
   }
 
   private onSocketClose(
     conversationId: string,
-    code: number,
-    reason: string
+    code: number
   ): void {
     const session = this.sessions.get(conversationId);
     if (!session) return;
 
     this.logger.log(
-      `WS closed: conversationId="${conversationId}", code=${code}, reason="${reason}"`
+      `WS closed: conversationId="${conversationId}", code=${code}`
     );
 
     this.clearTimers(session);
@@ -296,18 +436,27 @@ implements IAgentService, OnModuleInit, OnModuleDestroy {
 
     if (session.closedByUser) return;
 
+    if ([1003, 1007, 1008].includes(code)) {
+      this.failSession(conversationId,
+        'Сервис интервью отклонил соединение. Попробуйте позже.');
+      return;
+    }
+
     this.scheduleReconnect(conversationId);
   }
 
   private scheduleReconnect(conversationId: string): void {
     const session = this.sessions.get(conversationId);
-    if (!session || session.closedByUser) return;
+    if (!session || session.closedByUser || session.reconnectTimer) return;
 
     if (session.reconnectAttempt >= this.agentConfig.reconnectMaxAttempts) {
       this.logger.error(
         `WS reconnect attempts exhausted for conversationId="${conversationId}"`
       );
-      this.close(conversationId);
+      this.failSession(
+        conversationId,
+        'Interviewer connection failed after all reconnect attempts'
+      );
       return;
     }
 
@@ -324,6 +473,7 @@ implements IAgentService, OnModuleInit, OnModuleDestroy {
     );
 
     session.reconnectTimer = setTimeout(() => {
+      if (this.sessions.get(conversationId) !== session || session.closedByUser) return;
       session.reconnectTimer = null;
       this.openSocket(conversationId);
     }, delay);
@@ -332,15 +482,16 @@ implements IAgentService, OnModuleInit, OnModuleDestroy {
   private startHeartbeat(conversationId: string): void {
     const session = this.sessions.get(conversationId);
     if (!session || !session.ws) return;
+    const ws = session.ws;
 
     this.clearHeartbeat(session);
 
     session.heartbeatInterval = setInterval(() => {
       const s = this.sessions.get(conversationId);
-      if (!s || !s.ws || s.ws.readyState !== WebSocket.OPEN) return;
+      if (s !== session || s.ws !== ws || ws.readyState !== WebSocket.OPEN) return;
 
       try {
-        s.ws.ping();
+        ws.ping();
       } catch (error) {
         this.logger.warn(
           `WS ping failed for conversationId="${conversationId}": ${this.errorMessage(error)}`
@@ -350,12 +501,12 @@ implements IAgentService, OnModuleInit, OnModuleDestroy {
 
       s.heartbeatTimeout = setTimeout(() => {
         const s2 = this.sessions.get(conversationId);
-        if (!s2 || !s2.ws) return;
+        if (s2 !== session || s2.ws !== ws) return;
         this.logger.warn(
           `WS heartbeat timeout for conversationId="${conversationId}", terminating`
         );
         try {
-          s2.ws.terminate();
+          ws.terminate();
         } catch (error) {
           this.logger.warn(
             `WS terminate failed for conversationId="${conversationId}": ${this.errorMessage(error)}`
@@ -391,55 +542,267 @@ implements IAgentService, OnModuleInit, OnModuleDestroy {
       clearTimeout(session.reconnectTimer);
       session.reconnectTimer = null;
     }
+    if (session.idleTimeout) {
+      clearTimeout(session.idleTimeout);
+      session.idleTimeout = null;
+    }
   }
 
   private rawSend(
     ws: WebSocket,
-    payload: AgentOutgoingPayload,
+    serialized: string,
     conversationId: string
   ): void {
     try {
-      ws.send(JSON.stringify(payload));
+      ws.send(serialized, (error) => {
+        if (!error) return;
+        this.logger.warn(
+          `WS async send failed for conversationId="${conversationId}": ${this.errorMessage(error)}`
+        );
+        try {
+          ws.terminate();
+        } catch {
+          // close/reconnect path will handle the session if it is still active
+        }
+      });
     } catch (error) {
       this.logger.warn(
         `WS send failed for conversationId="${conversationId}": ${this.errorMessage(error)}`
       );
+      throw error;
     }
   }
 
-  private isAgentMessagePayload(value: unknown): value is AgentMessagePayload {
-    if (!value || typeof value !== 'object') return false;
-    const obj = value as { type?: unknown; content?: unknown; isFinal?: unknown };
-    if (typeof obj.isFinal !== 'boolean') return false;
-    if (!obj.content || typeof obj.content !== 'object') return false;
-    const content = obj.content as {
-      kind?: unknown; label?: unknown; message?: unknown; status?: unknown;
-      generationJobId?: unknown; questionKey?: unknown;
-      interviewState?: unknown;
+  private tryRawSend(
+    ws: WebSocket,
+    payload: AgentOutgoingPayload,
+    conversationId: string
+  ): boolean {
+    try {
+      const serialized = this.serializePayload(payload);
+      this.assertTransportCapacity(ws, serialized, conversationId);
+      this.rawSend(ws, serialized, conversationId);
+      return true;
+    } catch (error) {
+      this.failSession(conversationId, this.errorMessage(error));
+      return false;
+    }
+  }
+
+  private serializePayload(payload: AgentOutgoingPayload): string {
+    // Factory still calls a Test identifier benchmarkId. Translate only at
+    // this transport boundary; Catalog storage, APIs and histories use testId.
+    const factoryContent = <T extends object>(content: T) => {
+      if ('kind' in content && 'recommendations' === content.kind && 'benchmarks' in content &&
+          Array.isArray(content.benchmarks)) {
+        return { ...content, benchmarks: content.benchmarks.map((item: { testId: string; explanation?: string }) => {
+          const { testId, ...rest } = item;
+          return { ...rest, benchmarkId: testId };
+        }) };
+      }
+      if (!('testId' in content)) return content;
+      const { testId, ...rest } = content;
+      return { ...rest, benchmarkId: testId };
     };
-    if (obj.type === AgentMessageType.Error) {
-      return obj.isFinal && 'string' === typeof content.message;
+    const wire = 'init' === payload.type
+      ? { ...payload, history: payload.history.map((entry) => ({
+        ...entry, content: factoryContent(entry.content),
+      })) }
+      : { ...payload, content: factoryContent(payload.content) };
+    const serialized = JSON.stringify(wire);
+    if (Buffer.byteLength(serialized) > this.agentConfig.maxPayloadBytes) {
+      throw new PayloadTooLargeException(
+        'Interviewer message exceeds the configured payload limit'
+      );
     }
-    if (typeof content.label !== 'string' || !content.label.trim()) return false;
-    if (content.questionKey !== undefined && (typeof content.questionKey !== 'string' ||
-        !content.questionKey.trim() || content.questionKey.length > 255)) return false;
-    if (content.interviewState !== undefined && (
-      !content.interviewState || typeof content.interviewState !== 'object' || Array.isArray(content.interviewState) ||
-      Object.values(content.interviewState).some((value) => typeof value !== 'string')
-    )) return false;
-    return (obj.type === AgentMessageType.Question && 'question' === content.kind) ||
-      (obj.type === AgentMessageType.Result && 'result' === content.kind &&
-       ('done' === content.status || 'finished' === content.status ||
-        ('generating' === content.status && !obj.isFinal &&
-         'string' === typeof content.generationJobId &&
-         /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(content.generationJobId))));
+    return serialized;
   }
 
-  private rememberUserMessage(session: SessionState, payload: AgentOutgoingPayload): void {
-    if ('message' === payload.type && session.lastInit) {
-      session.lastInit = { ...session.lastInit,
-        history: [...session.lastInit.history, { role: 'user', content: payload.content }] };
+  private assertTransportCapacity(
+    ws: WebSocket,
+    serialized: string,
+    conversationId: string
+  ): void {
+    const nextBufferedBytes = ws.bufferedAmount + Buffer.byteLength(serialized);
+    if (nextBufferedBytes <= this.agentConfig.maxBufferedBytesPerSession) {
+      return;
     }
+
+    this.logger.warn(
+      'Interviewer socket backpressure limit reached: ' +
+      `conversationId="${conversationId}", bytes=${nextBufferedBytes}`
+    );
+    throw new ServiceUnavailableException(
+      'Interviewer connection is congested; retry later'
+    );
+  }
+
+  private resetIdleTimeout(conversationId: string): void {
+    const session = this.sessions.get(conversationId);
+    if (!session) return;
+    if (session.idleTimeout) clearTimeout(session.idleTimeout);
+    session.idleTimeout = setTimeout(() => {
+      if (this.sessions.get(conversationId) !== session) return;
+      this.failSession(
+        conversationId,
+        'Interviewer session closed after inactivity timeout'
+      );
+    }, this.agentConfig.sessionIdleTimeoutMs);
+  }
+
+  private failSession(conversationId: string, message: string): void {
+    const session = this.sessions.get(conversationId);
+    if (!session || session.closedByUser) return;
+    session.emitter.emit('message', {
+      type: AgentMessageType.Error,
+      isFinal: true,
+      content: { message },
+    } satisfies AgentMessagePayload);
+    if (this.sessions.get(conversationId) === session) this.close(conversationId);
+  }
+
+  private parseAgentMessagePayload(value: unknown): AgentMessagePayload | null {
+    if (!value || typeof value !== 'object') return null;
+    const obj = value as { type?: unknown; content?: unknown; isFinal?: unknown; eventId?: unknown };
+    if (obj.eventId !== undefined && (typeof obj.eventId !== 'string' ||
+        !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(obj.eventId))) return null;
+    if (AgentMessageType.Error === obj.type) {
+      const content = obj.content as { message?: unknown } | undefined;
+      return true === obj.isFinal && 'string' === typeof content?.message
+        ? value as AgentMessagePayload
+        : null;
+    }
+    if (typeof obj.isFinal !== 'boolean') return null;
+    if (!obj.content || typeof obj.content !== 'object') return null;
+    const content = obj.content as {
+      kind?: unknown;
+      label?: unknown;
+      options?: unknown;
+      status?: unknown;
+      hypotheses?: unknown;
+      testId?: unknown;
+      benchmarkId?: unknown;
+      questionKey?: unknown;
+      interviewState?: unknown;
+      generationJobId?: unknown;
+      benchmarks?: unknown;
+    };
+    if (AgentMessageType.Message === obj.type) {
+      return !obj.isFinal && 'text' === content.kind && 'string' === typeof content.label && content.label.trim()
+        ? value as AgentMessagePayload : null;
+    }
+    if (AgentMessageType.Recommendations === obj.type) {
+      if (obj.isFinal || content.kind !== 'recommendations' || typeof content.label !== 'string' ||
+          !content.label.trim() || !Array.isArray(content.benchmarks) || content.benchmarks.length > 20) return null;
+      const benchmarks: { testId: string; explanation?: string }[] = [];
+      for (const item of content.benchmarks) {
+        if (!item || typeof item !== 'object') return null;
+        const candidate = item as { testId?: unknown; benchmarkId?: unknown; explanation?: unknown };
+        const testId = candidate.testId ?? candidate.benchmarkId;
+        if (typeof testId !== 'string' || !testId.trim() ||
+            (candidate.explanation !== undefined && typeof candidate.explanation !== 'string')) return null;
+        benchmarks.push({ testId, ...(candidate.explanation !== undefined ? { explanation: candidate.explanation } : {}) });
+      }
+      return { type: AgentMessageType.Recommendations, isFinal: false,
+        ...(obj.eventId ? { eventId: obj.eventId } : {}),
+        content: { kind: 'recommendations', label: content.label, benchmarks } };
+    }
+    if (AgentMessageType.Question === obj.type) {
+      const optionsAreValid =
+        undefined === content.options ||
+        null === content.options ||
+        (Array.isArray(content.options) &&
+          content.options.every(
+            (option) =>
+              option &&
+              'object' === typeof option &&
+              'string' === typeof (option as { id?: unknown }).id &&
+              'string' === typeof (option as { label?: unknown }).label
+          ));
+      return (
+        'question' === content.kind &&
+        'string' === typeof content.label &&
+        (undefined === content.questionKey || ('string' === typeof content.questionKey &&
+          content.questionKey.trim().length > 0 && content.questionKey.length <= 255)) &&
+        (undefined === content.interviewState || (
+          null !== content.interviewState && 'object' === typeof content.interviewState &&
+          !Array.isArray(content.interviewState) &&
+          Object.values(content.interviewState).every((item) => 'string' === typeof item)
+        )) &&
+        optionsAreValid
+      ) ? value as AgentMessagePayload : null;
+    }
+    if (AgentMessageType.Result === obj.type) {
+      if (
+        (undefined !== content.testId &&
+          'string' !== typeof content.testId) ||
+        (undefined !== content.benchmarkId &&
+          'string' !== typeof content.benchmarkId)
+      ) {
+        return null;
+      }
+      const testId = 'string' === typeof content.testId
+        ? content.testId
+        : content.benchmarkId;
+      if (
+        'result' !== content.kind ||
+        'string' !== typeof content.label ||
+        !['done', 'finished', 'generating'].includes(String(content.status)) ||
+        ('generating' === content.status && (obj.isFinal ||
+          'string' !== typeof content.generationJobId ||
+          !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(content.generationJobId))) ||
+        (undefined !== content.generationJobId && 'string' !== typeof content.generationJobId) ||
+        (undefined !== testId && 'string' !== typeof testId)
+      ) {
+        return null;
+      }
+
+      return {
+        type: AgentMessageType.Result,
+        isFinal: obj.isFinal,
+        ...(obj.eventId ? { eventId: obj.eventId } : {}),
+        content: {
+          kind: 'result',
+          label: content.label,
+          ...(testId ? { testId } : {}),
+          ...(content.generationJobId ? { generationJobId: content.generationJobId } : {}),
+          status: content.status as 'done' | 'finished' | 'generating',
+        },
+      };
+    }
+    if (AgentMessageType.Hypotheses === obj.type) {
+      if (
+        (undefined !== content.testId &&
+          'string' !== typeof content.testId) ||
+        (undefined !== content.benchmarkId &&
+          'string' !== typeof content.benchmarkId)
+      ) {
+        return null;
+      }
+      const testId = 'string' === typeof content.testId
+        ? content.testId
+        : content.benchmarkId;
+      if (
+        'hypotheses' !== content.kind ||
+        !Array.isArray(content.hypotheses) ||
+        !content.hypotheses.every((item) => 'string' === typeof item) ||
+        'string' !== typeof testId
+      ) {
+        return null;
+      }
+
+      return {
+        type: AgentMessageType.Hypotheses,
+        isFinal: obj.isFinal,
+        ...(obj.eventId ? { eventId: obj.eventId } : {}),
+        content: {
+          kind: 'hypotheses',
+          hypotheses: content.hypotheses,
+          testId,
+        },
+      };
+    }
+    return null;
   }
 
   private errorMessage(error: unknown): string {

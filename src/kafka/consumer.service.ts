@@ -1,8 +1,17 @@
 import { Injectable, Logger, OnApplicationShutdown } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { Consumer, ConsumerSubscribeTopics, ConsumerRunConfig, Kafka } from 'kafkajs';
+import {
+  Consumer,
+  ConsumerCrashEvent,
+  ConsumerSubscribeTopics,
+  ConsumerRunConfig,
+  Kafka,
+} from 'kafkajs';
 import { KafkaEnvType } from '@/configs/types';
 
+export type KafkaConsumerLifecycle = Readonly<{
+  onCrash?: (event: ConsumerCrashEvent) => void;
+}>;
 
 @Injectable()
 export class ConsumerService implements OnApplicationShutdown {
@@ -18,6 +27,7 @@ export class ConsumerService implements OnApplicationShutdown {
     this.kafka = new Kafka({
       clientId: `${config.clientId}-consumer`,
       brokers: config.brokers,
+      ssl: config.ssl,
       connectionTimeout: config.connectionTimeoutMs,
       requestTimeout: config.requestTimeoutMs,
     });
@@ -27,7 +37,8 @@ export class ConsumerService implements OnApplicationShutdown {
 
   async consume(
     subscription: ConsumerSubscribeTopics,
-    config: ConsumerRunConfig
+    config: ConsumerRunConfig,
+    lifecycle?: KafkaConsumerLifecycle
   ) {
     const consumer = this.kafka.consumer({
       groupId: this.consumerGroupId,
@@ -40,8 +51,9 @@ export class ConsumerService implements OnApplicationShutdown {
     consumer.on(consumer.events.DISCONNECT, () => {
       this.connectedConsumers.delete(consumer);
     });
-    consumer.on(consumer.events.CRASH, () => {
+    consumer.on(consumer.events.CRASH, (event) => {
       this.connectedConsumers.delete(consumer);
+      lifecycle?.onCrash?.(event);
     });
 
     try {
@@ -54,7 +66,21 @@ export class ConsumerService implements OnApplicationShutdown {
         `Kafka consumer connected: groupId=${this.consumerGroupId}`
       );
     } catch (err) {
-      await consumer.disconnect();
+      try {
+        await consumer.disconnect();
+      } catch (disconnectError: unknown) {
+        const message =
+          disconnectError instanceof Error
+            ? disconnectError.message
+            : String(disconnectError);
+        this.logger.warn(
+          `Kafka consumer cleanup failed after startup error: ${message}`
+        );
+      } finally {
+        // Не полагаемся на то, что KafkaJS успеет доставить DISCONNECT event:
+        // subscribe/run может упасть сразу после CONNECT.
+        this.connectedConsumers.delete(consumer);
+      }
       throw err;
     }
   }

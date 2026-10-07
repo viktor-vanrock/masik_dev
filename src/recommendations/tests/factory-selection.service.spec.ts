@@ -3,7 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { FactorySelectionService } from '../factory-selection.service';
 
 describe('Factory candidate selection', () => {
-  const candidates = [{ benchmarkId: 'ru', document: 'Русский язык', score: 0.5, sourceUpdatedAt: 'now' }];
+  const candidates = [{ testId: 'ru', document: 'Русский язык', score: 0.5, sourceUpdatedAt: 'now' }];
   const service = new FactorySelectionService({ getOrThrow: () => ({
     mode: 'ws', wsUrl: 'wss://factory.test/ws/interviewer', apiKey: 'service-secret',
   }) } as unknown as ConfigService);
@@ -17,7 +17,7 @@ describe('Factory candidate selection', () => {
       { benchmarkId: 'ru', explanation: 'Подходит по языку.' },
     ] }) });
     expect(await service.select('request-id', 'русский', candidates, 1)).toEqual([
-      { benchmarkId: 'ru', explanation: 'Подходит по языку.' },
+      { testId: 'ru', explanation: 'Подходит по языку.' },
     ]);
     const [url, options] = fetchMock.mock.calls[0];
     expect(url.toString()).toBe('https://factory.test/api/v1/recommendations/select');

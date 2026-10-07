@@ -24,6 +24,10 @@ model OutboxMessage {
   aggregateType String @map("aggregate_type") @db.VarChar(120)
   aggregateId   String @map("aggregate_id") @db.VarChar(255)
 
+  // Optional producer-owned idempotency key. Benchmark snapshots use
+  // aggregate type + id + version so a backfill cannot enqueue duplicates.
+  deduplicationKey String? @unique @map("deduplication_key") @db.VarChar(500)
+
   // Полный KafkaEvent, который publisher сериализует в JSON.
   payload Json @db.JsonB
 
@@ -42,6 +46,11 @@ model OutboxMessage {
    */
   publishedAt DateTime? @map("published_at") @db.Timestamptz(6)
 
+  // Short lease prevents two application replicas from publishing the same
+  // pending row concurrently. Expired claims can be safely taken over.
+  claimedAt  DateTime? @map("claimed_at") @db.Timestamptz(6)
+  claimToken String?   @map("claim_token") @db.Uuid
+
   // Последняя ошибка нужна для диагностики, но не должна содержать секреты.
   lastError String? @map("last_error") @db.Text
 
@@ -50,7 +59,7 @@ model OutboxMessage {
 
   // Основной запрос publisher:
   // publishedAt IS NULL AND availableAt <= now().
-  @@index([publishedAt, availableAt, createdAt])
+  @@index([publishedAt, availableAt, claimedAt, createdAt])
   // Позволяет найти все события конкретного бизнес-объекта.
   @@index([aggregateType, aggregateId])
   @@map("outbox_messages")

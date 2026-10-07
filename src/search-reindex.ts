@@ -27,10 +27,7 @@ async function main(): Promise<void> {
   );
 
   try {
-    const search = app.get(BenchmarkSearchService);
-    const result = process.argv.includes('--missing-only')
-      ? await search.syncIndex()
-      : await search.reindexAll();
+    const result = await app.get(BenchmarkSearchService).reindexAll();
     Logger.log(
       `Benchmark search reindex completed: indexed=${result.indexed}, ` +
       `failed=${result.failed}`,

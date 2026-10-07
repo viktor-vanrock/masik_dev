@@ -79,7 +79,7 @@ describe('AgentMockService create_new workflow', () => {
           role: 'user',
           content: {
             kind: 'recommendation_rejected',
-            benchmarkId: 'catalogue-benchmark-id',
+            testId: 'catalogue-test-id',
           },
         },
       ],

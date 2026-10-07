@@ -10,6 +10,7 @@ import {
 import { Socket } from 'socket.io';
 import { WsJwtAuthGuard } from '@/auth/jwt/ws-jwt-auth.guard';
 import { WsCurrentUser } from '@/common/decorators/wsCurrentUser.decorator';
+import { AgentMessageType } from '@/common/enums/agentMessageType.enum';
 import { WsEvent } from '@/common/enums/wsEvents.enum';
 import { RecommendationStatus } from '@/generated/prisma/enums';
 import { HypothesisGenerationWithHypotheses } from '@/hypotheses/types';
@@ -170,18 +171,19 @@ export class ConversationsGateway implements
       );
       this.bindSocket(client, recommendation.conversationId);
 
-      const updated = await this.recommendationsService.updateStatus({
+      const update = await this.recommendationsService.updateStatus({
         id: body.recommendationId,
         status: RecommendationStatus.selected,
       });
 
-      await this.service.acceptRecommendation(
-        recommendation.conversationId,
-        recommendation.benchmarkId
-      );
-
-      client.emit(WsEvent.RecommendationUpdated, updated);
-      this.cleanupSocket(recommendation.conversationId);
+      client.emit(WsEvent.RecommendationUpdated, update.recommendation);
+      if (!update.transitioned) return;
+      await this.service.sendUserMessage({
+        userId: user.id, conversationId: recommendation.conversationId,
+        kind: 'recommendation_selected', value: recommendation.testId,
+        onAgent: (payload) => this.pushAgentMessage(client, payload),
+        onHypotheses: (generation) => this.pushHypothesesGenerated(client, generation),
+      });
     } catch (error) {
       this.handleError(client, error, 'Failed to select recommendation');
     }
@@ -204,32 +206,23 @@ export class ConversationsGateway implements
       );
       this.bindSocket(client, recommendation.conversationId);
 
-      const updated = await this.recommendationsService.updateStatus({
+      const update = await this.recommendationsService.updateStatus({
         id: body.recommendationId,
         status: RecommendationStatus.rejected,
       });
 
-      client.emit(WsEvent.RecommendationUpdated, updated);
+      client.emit(WsEvent.RecommendationUpdated, update.recommendation);
 
-      const recommendations = await this.recommendationsService.findByConversationId(
-        recommendation.conversationId
-      );
-      if (recommendations.some((item) => item.status === RecommendationStatus.pending)) {
-        return;
-      }
-
-      await this.service.startBenchmarkCreation({
+      if (!update.transitioned) return;
+      await this.service.sendUserMessage({
         userId: user.id,
         conversationId: recommendation.conversationId,
-        rejectedBenchmarkId: recommendation.benchmarkId,
+        kind: 'recommendation_rejected', value: recommendation.testId,
         onAgent: (payload) => this.pushAgentMessage(client, payload),
         onHypotheses: (generation) =>
           this.pushHypothesesGenerated(client, generation),
       });
 
-      client.emit(WsEvent.BenchmarkCreationStarted, {
-        conversationId: recommendation.conversationId,
-      });
     } catch (error) {
       this.handleError(client, error, 'Failed to reject recommendation');
     }
@@ -282,6 +275,12 @@ export class ConversationsGateway implements
   }
 
   private bindSocket(client: Socket, conversationId: string): void {
+    const previousConversation = this.conversationBySocket.get(client.id);
+    if (previousConversation && previousConversation !== conversationId) {
+      this.service.closeSession(previousConversation);
+      this.cleanupSocket(previousConversation);
+    }
+
     const previous = this.socketByConversation.get(conversationId);
     if (previous && previous !== client.id) {
       this.conversationBySocket.delete(previous);
@@ -302,6 +301,14 @@ export class ConversationsGateway implements
     client: Socket,
     payload: AgentMessageWithId
   ): void {
+    if (payload.type === AgentMessageType.Recommendations) {
+      client.emit(WsEvent.RecommendationResult, {
+        status: 'completed', requestId: payload.id, conversationId: payload.conversationId,
+        retrievalVersion: 'interviewer-tool-v1', label: payload.content.label,
+        recommendations: payload.recommendations, explanations: payload.content.benchmarks,
+      });
+      return;
+    }
     client.emit(WsEvent.AgentMessage, payload);
   }
 

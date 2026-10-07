@@ -7,23 +7,22 @@ import {
 import { InfiniteDataResponseType } from '@/common/types/infiniteDataResponse.type';
 import { Prisma } from '@/generated/prisma/client';
 import { PrismaService } from '@/prisma/prisma.service';
+import { CatalogTestUsageService } from '../catalog-test-usage.service';
 import { DictionaryItemType } from '../dictionary.types';
 import { CreateDictionaryItemDto } from '../dto/createDictionaryItem.dto';
 import { DictionaryListQueryDto } from '../dto/dictionaryListQuery.dto';
 import { UpdateDictionaryItemDto } from '../dto/updateDictionaryItem.dto';
-import {
-  ACTIVE_TEST_FILTER,
-  mapDictionaryRow,
-  validateDto,
-  withUniqueConflict,
-} from '../settings.utils';
+import { mapDictionaryRow, validateDto, withUniqueConflict } from '../settings.utils';
 import { IDictionaryHandler } from './dictionary-handler.interface';
 
 @Injectable()
 export class MacroGroupsHandler extends IDictionaryHandler {
   private readonly logger = new Logger(MacroGroupsHandler.name);
 
-  constructor(private readonly prisma: PrismaService) {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly testUsage: CatalogTestUsageService
+  ) {
     super();
   }
 
@@ -135,10 +134,8 @@ export class MacroGroupsHandler extends IDictionaryHandler {
   }
 
   async countUsage(id: string): Promise<number> {
-    const [tests, subGroups] = await this.prisma.$transaction([
-      this.prisma.benchmarkTest.count({
-        where: { macroGroupId: id, ...ACTIVE_TEST_FILTER },
-      }),
+    const [tests, subGroups] = await Promise.all([
+      this.testUsage.count('macroGroupId', id),
       this.prisma.dictSubGroup.count({
         where: { macroGroupId: id, deletedAt: null },
       }),
@@ -148,21 +145,14 @@ export class MacroGroupsHandler extends IDictionaryHandler {
 
   private async batchCountUsage(ids: string[]): Promise<Map<string, number>> {
     const [testRows, subGroupRows] = await Promise.all([
-      this.prisma.benchmarkTest.groupBy({
-        by: ['macroGroupId'],
-        where: { macroGroupId: { in: ids }, ...ACTIVE_TEST_FILTER },
-        _count: { _all: true },
-      }),
+      this.testUsage.countMany('macroGroupId', ids),
       this.prisma.dictSubGroup.groupBy({
         by: ['macroGroupId'],
         where: { macroGroupId: { in: ids }, deletedAt: null },
         _count: { _all: true },
       }),
     ]);
-    const counts = new Map<string, number>();
-    for (const r of testRows) {
-      if (r.macroGroupId) counts.set(r.macroGroupId, (counts.get(r.macroGroupId) ?? 0) + r._count._all);
-    }
+    const counts = new Map(testRows);
     for (const r of subGroupRows) {
       counts.set(r.macroGroupId, (counts.get(r.macroGroupId) ?? 0) + r._count._all);
     }

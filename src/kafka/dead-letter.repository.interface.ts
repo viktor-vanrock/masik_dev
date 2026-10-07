@@ -11,6 +11,10 @@ export type RecordKafkaProcessingFailureParams = Readonly<{
   message: KafkaFailedMessage;
   error: string;
   maxAttempts: number;
+  deadLetter: Readonly<{
+    topic: string;
+    eventType: string;
+  }>;
 }>;
 
 export type KafkaProcessingFailureResult = Readonly<{

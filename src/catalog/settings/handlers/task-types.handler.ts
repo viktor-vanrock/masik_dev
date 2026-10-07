@@ -7,23 +7,22 @@ import {
 import { InfiniteDataResponseType } from '@/common/types/infiniteDataResponse.type';
 import { Prisma } from '@/generated/prisma/client';
 import { PrismaService } from '@/prisma/prisma.service';
+import { CatalogTestUsageService } from '../catalog-test-usage.service';
 import { DictionaryItemType } from '../dictionary.types';
 import { CreateDictionaryItemDto } from '../dto/createDictionaryItem.dto';
 import { DictionaryListQueryDto } from '../dto/dictionaryListQuery.dto';
 import { UpdateDictionaryItemDto } from '../dto/updateDictionaryItem.dto';
-import {
-  ACTIVE_TEST_FILTER,
-  mapDictionaryRow,
-  validateDto,
-  withUniqueConflict,
-} from '../settings.utils';
+import { mapDictionaryRow, validateDto, withUniqueConflict } from '../settings.utils';
 import { IDictionaryHandler } from './dictionary-handler.interface';
 
 @Injectable()
 export class TaskTypesHandler extends IDictionaryHandler {
   private readonly logger = new Logger(TaskTypesHandler.name);
 
-  constructor(private readonly prisma: PrismaService) {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly testUsage: CatalogTestUsageService
+  ) {
     super();
   }
 
@@ -135,37 +134,10 @@ export class TaskTypesHandler extends IDictionaryHandler {
   }
 
   async countUsage(id: string): Promise<number> {
-    const [tests, subsets] = await this.prisma.$transaction([
-      this.prisma.benchmarkTest.count({
-        where: { taskTypeId: id, ...ACTIVE_TEST_FILTER },
-      }),
-      this.prisma.datasetSubset.count({
-        where: { taskTypeId: id, test: ACTIVE_TEST_FILTER },
-      }),
-    ]);
-    return tests + subsets;
+    return this.testUsage.count('taskTypeId', id);
   }
 
   private async batchCountUsage(ids: string[]): Promise<Map<string, number>> {
-    const [testRows, subsetRows] = await Promise.all([
-      this.prisma.benchmarkTest.groupBy({
-        by: ['taskTypeId'],
-        where: { taskTypeId: { in: ids }, ...ACTIVE_TEST_FILTER },
-        _count: { _all: true },
-      }),
-      this.prisma.datasetSubset.groupBy({
-        by: ['taskTypeId'],
-        where: { taskTypeId: { in: ids }, test: ACTIVE_TEST_FILTER },
-        _count: { _all: true },
-      }),
-    ]);
-    const counts = new Map<string, number>();
-    for (const r of testRows) {
-      if (r.taskTypeId) counts.set(r.taskTypeId, (counts.get(r.taskTypeId) ?? 0) + r._count._all);
-    }
-    for (const r of subsetRows) {
-      if (r.taskTypeId) counts.set(r.taskTypeId, (counts.get(r.taskTypeId) ?? 0) + r._count._all);
-    }
-    return counts;
+    return this.testUsage.countMany('taskTypeId', ids);
   }
 }

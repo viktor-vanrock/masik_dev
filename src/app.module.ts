@@ -7,7 +7,6 @@ import { AppService } from '@/app.service';
 import { AuthModule } from '@/auth/auth.module';
 import { JwtAuthGuard } from '@/auth/jwt/jwt-auth.guard';
 import { CatalogModule } from '@/catalog/catalog.module';
-import { SearchIndexSyncService } from '@/catalog/search/search-index-sync.service';
 import { OriginCsrfGuard } from '@/common/guards/origin-csrf.guard';
 import { RolesGuard } from '@/common/guards/roles.guard';
 import adminConfig from '@/configs/admin.config';
@@ -15,6 +14,8 @@ import agentConfig from '@/configs/agent.config';
 import configuration from '@/configs/configuration';
 import dbConfig from '@/configs/database.config';
 import embeddingConfig from '@/configs/embedding.config';
+import kafkaConfig from '@/configs/kafka.config';
+import recommendationConfig from '@/configs/recommendation.config';
 import vaultConfig from '@/configs/vault.config';
 import { ConversationsModule } from '@/conversations/conversations.module';
 import { GenerationModule } from '@/generation/generation.module';
@@ -37,6 +38,8 @@ import { ExternalApiModule } from './external-api/external-api.module';
         agentConfig,
         vaultConfig,
         embeddingConfig,
+        recommendationConfig,
+        kafkaConfig,
         // redisConfig,
       ],
       cache: true,
@@ -50,13 +53,12 @@ import { ExternalApiModule } from './external-api/external-api.module';
     ExternalApiModule,
     HypothesesModule,
     HealthModule,
-    GenerationModule,
     ConversationsModule,
+    GenerationModule,
   ],
   controllers: [AppController],
   providers: [
     AppService,
-    SearchIndexSyncService,
     {
       provide: APP_GUARD,
       useClass: OriginCsrfGuard,

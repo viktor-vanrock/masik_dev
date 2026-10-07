@@ -21,6 +21,7 @@ export class KafkaHealthService {
     this.kafka = new Kafka({
       clientId: `${config.clientId}-health`,
       brokers: config.brokers,
+      ssl: config.ssl,
       connectionTimeout: config.connectionTimeoutMs,
       requestTimeout: config.requestTimeoutMs,
     });

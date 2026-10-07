@@ -7,24 +7,22 @@ import {
 import { InfiniteDataResponseType } from '@/common/types/infiniteDataResponse.type';
 import { Prisma } from '@/generated/prisma/client';
 import { PrismaService } from '@/prisma/prisma.service';
+import { CatalogTestUsageService } from '../catalog-test-usage.service';
 import { DictionaryItemType } from '../dictionary.types';
 import { CreateDictionaryItemDto } from '../dto/createDictionaryItem.dto';
 import { DictionaryListQueryDto } from '../dto/dictionaryListQuery.dto';
 import { UpdateDictionaryItemDto } from '../dto/updateDictionaryItem.dto';
-import {
-  ACTIVE_SUBSET_FILTER,
-  ACTIVE_TEST_FILTER,
-  mapDictionaryRow,
-  validateDto,
-  withUniqueConflict,
-} from '../settings.utils';
+import { mapDictionaryRow, validateDto, withUniqueConflict } from '../settings.utils';
 import { IDictionaryHandler } from './dictionary-handler.interface';
 
 @Injectable()
 export class DomainsHandler extends IDictionaryHandler {
   private readonly logger = new Logger(DomainsHandler.name);
 
-  constructor(private readonly prisma: PrismaService) {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly testUsage: CatalogTestUsageService
+  ) {
     super();
   }
 
@@ -136,40 +134,26 @@ export class DomainsHandler extends IDictionaryHandler {
   }
 
   async countUsage(id: string): Promise<number> {
-    const [tests, subsets, subdomains] = await this.prisma.$transaction([
-      this.prisma.benchmarkTestDomain.count({
-        where: { domainId: id, test: ACTIVE_TEST_FILTER },
-      }),
-      this.prisma.datasetSubsetDomain.count({
-        where: { domainId: id, subset: ACTIVE_SUBSET_FILTER },
-      }),
+    const [tests, subdomains] = await Promise.all([
+      this.testUsage.count('domainIds', id),
       this.prisma.dictSubdomain.count({
         where: { domainId: id, deletedAt: null },
       }),
     ]);
-    return tests + subsets + subdomains;
+    return tests + subdomains;
   }
 
   private async batchCountUsage(ids: string[]): Promise<Map<string, number>> {
-    const [testRows, subsetRows, subdomainRows] = await Promise.all([
-      this.prisma.benchmarkTestDomain.groupBy({
-        by: ['domainId'],
-        where: { domainId: { in: ids }, test: ACTIVE_TEST_FILTER },
-        _count: { _all: true },
-      }),
-      this.prisma.datasetSubsetDomain.groupBy({
-        by: ['domainId'],
-        where: { domainId: { in: ids }, subset: ACTIVE_SUBSET_FILTER },
-        _count: { _all: true },
-      }),
+    const [testRows, subdomainRows] = await Promise.all([
+      this.testUsage.countMany('domainIds', ids),
       this.prisma.dictSubdomain.groupBy({
         by: ['domainId'],
         where: { domainId: { in: ids }, deletedAt: null },
         _count: { _all: true },
       }),
     ]);
-    const counts = new Map<string, number>();
-    for (const r of [...testRows, ...subsetRows, ...subdomainRows]) {
+    const counts = new Map(testRows);
+    for (const r of subdomainRows) {
       counts.set(r.domainId, (counts.get(r.domainId) ?? 0) + r._count._all);
     }
     return counts;

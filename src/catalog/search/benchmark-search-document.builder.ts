@@ -49,73 +49,58 @@ export class BenchmarkSearchDocumentBuilder {
     this.add(
       sections,
       'Subgroups',
-      source.subGroups.map((item) => this.dictionary(item.subGroup)).join('; ')
+      source.subGroups.map((item) => this.dictionary(item)).join('; ')
     );
     this.add(
       sections,
       'Ability taxons',
       source.abilityTaxons
-        .map((item) => this.dictionary(item.abilityTaxon))
+        .map((item) => this.dictionary(item))
         .join('; ')
     );
     this.add(
       sections,
       'Domains',
-      source.domains.map((item) => this.dictionary(item.domain)).join('; ')
+      source.domains.map((item) => this.dictionary(item)).join('; ')
     );
     this.add(
       sections,
       'Subdomains',
       source.subdomains
-        .map((item) => this.dictionary(item.subdomain))
+        .map((item) => this.dictionary(item))
         .join('; ')
     );
     this.add(
       sections,
       'Modalities',
-      source.modalities
-        .map((item) => this.dictionary(item.modality))
-        .join('; ')
+      source.modalities.map((item) => this.dictionary(item)).join('; ')
     );
     this.add(
       sections,
       'Capabilities',
       source.capabilities
-        .map((item) => this.dictionary(item.capability))
+        .map((item) => this.dictionary(item))
         .join('; ')
     );
-    this.add(sections, 'Skills', source.skills.map((item) => item.skill).join('; '));
+    this.add(sections, 'Skills', source.skills.join('; '));
     this.add(
       sections,
       'Ability tags',
-      source.abilityTags.map((item) => item.tag).join('; ')
+      source.abilityTags.join('; ')
     );
 
-    if (source.subDatasets.length > 0) {
-      const datasets = source.subDatasets.map((dataset) => {
+    if (source.datasetSubsamples.length > 0) {
+      const subsamples = source.datasetSubsamples.map((subsample) => {
         const details = [
-          this.names(dataset.name, dataset.nameEn ?? ''),
-          dataset.description,
-          dataset.split ? `split: ${dataset.split}` : null,
-          dataset.taskType
-            ? `task type: ${this.dictionary(dataset.taskType)}`
-            : null,
-          dataset.domains.length
-            ? `domains: ${dataset.domains
-              .map((item) => this.dictionary(item.domain))
-              .join(', ')}`
-            : null,
-          dataset.subdomains.length
-            ? `subdomains: ${dataset.subdomains
-              .map((item) => this.dictionary(item.subdomain))
-              .join(', ')}`
-            : null,
+          this.names(subsample.name, subsample.nameEn ?? ''),
+          subsample.description,
+          subsample.split ? `split: ${subsample.split}` : null,
         ].filter((value): value is string => Boolean(value));
 
         return `- ${details.join(' | ')}`;
       });
 
-      sections.push(`Datasets:\n${datasets.join('\n')}`);
+      sections.push(`Dataset subsamples:\n${subsamples.join('\n')}`);
     }
 
     return sections.join('\n').replace(/[ \t]+/g, ' ').trim();

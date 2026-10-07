@@ -13,6 +13,11 @@ import { CreateMetricResultDto } from '../dto/create-metric-result.dto';
 import { CreateModelDto } from '../dto/create-model.dto';
 import { UpdateMetricDefinitionDto } from '../dto/update-metric-definition.dto';
 
+export type MetricUsage = {
+  testAssignments: number;
+  results: number;
+};
+
 export abstract class IMetricsRepository {
   abstract findAllMetrics(
     query: PaginationDto
@@ -33,6 +38,10 @@ export abstract class IMetricsRepository {
 
   abstract deleteMetricById(id: string): Promise<void>;
 
+  abstract findMetricUsageById(
+    id: string
+  ): Promise<Nullable<MetricUsage>>;
+
   abstract existsPriority(priorityId: string): Promise<boolean>;
 
   abstract existsDirection(directionId: string): Promise<boolean>;
@@ -52,6 +61,8 @@ export abstract class IMetricsRepository {
   abstract createMetricResult(
     data: CreateMetricResultDto
   ): Promise<MetricResult>;
+
+  abstract isPublishedTest(testId: string): Promise<boolean>;
 
   abstract findMetricResultsByTestId(
     testId: string,

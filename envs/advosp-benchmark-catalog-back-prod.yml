@@ -3,23 +3,18 @@ replicaCount: 1
 image:
   repository: registry.sberdevices.ru/rndbtoc/benchmark-catalog/benchmark-catalog-back/benchmark-catalog-back
   pullPolicy: IfNotPresent
-  command: ['sh']
-  args: ['scripts/run-runtime.sh', 'serve']
-
-# Reuses the release image/tag: migrate, replace a changed catalogue, then
-# embed missing/stale documents. Import or embedding failure blocks startup.
-initContainer:
-  name: search-index
-  image: {}
-  command: ['sh']
-  args: ['scripts/run-runtime.sh', 'sync']
-  resources:
-    requests:
-      cpu: 50m
-      memory: 128Mi
-    limits:
-      cpu: 500m
-      memory: 512Mi
+  command: ['sh', '-c']
+  # Preserve production runtime guards from main while using microservice startup.
+  args:
+    - |
+      set -eu
+      . /vault/secrets/config
+      export NODE_ENV=production AGENT_MODE=ws
+      export NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt
+      export THIRD_PARTY_WS_URL="${THIRD_PARTY_WS_URL:-ws://agent-bench-factory:8000/ws/interviewer}"
+      : "${THIRD_PARTY_API_KEY:?Set THIRD_PARTY_API_KEY in Vault}"
+      npm run prisma:migrate:deploy
+      exec npm run start:prod
 
 imagePullSecrets:
   - name: gitlab-registry-secret
