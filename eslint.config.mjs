@@ -7,7 +7,7 @@ import stylistic from '@stylistic/eslint-plugin';
 
 export default tseslint.config(
   {
-    ignores: ['eslint.config.mjs', 'node_modules', 'test', 'prisma.config.ts', 'src/generated/**'],
+    ignores: ['eslint.config.mjs', 'node_modules', 'prisma.config.ts', 'src/generated/**'],
   },
   eslint.configs.recommended,
   ...tseslint.configs.recommendedTypeChecked,

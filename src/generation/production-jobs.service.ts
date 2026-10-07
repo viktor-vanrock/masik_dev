@@ -13,6 +13,7 @@ type ProductionRow = {
   job_id: string;
   status: ProductionStatus;
   requested_count: number;
+  selected_indices: number[];
   generated_examples: number | null;
   examples: Record<string, unknown>[] | null;
   error: { code?: string; message?: string } | null;
@@ -27,7 +28,7 @@ export class ProductionJobsService {
   async getForOwner(sessionId: string, userId: string) {
     await this.assertOwner(sessionId, userId);
     const rows = await this.prisma.$queryRaw<ProductionRow[]>`
-      SELECT id::text AS job_id, status, requested_count,
+      SELECT id::text AS job_id, status, requested_count, selected_indices,
              progress->'generated_examples' AS generated_examples,
              CASE WHEN status = 'succeeded' THEN result->'examples' ELSE NULL END AS examples,
              CASE WHEN status = 'failed' THEN result->'error' ELSE NULL END AS error
@@ -36,6 +37,7 @@ export class ProductionJobsService {
     const row = rows[0];
     if (!row) return {
       jobId: null, status: 'none', requestedCount: null, generatedCount: 0,
+      selectedIndices: [],
       examples: [], error: null,
     };
     const examples = Array.isArray(row.examples) ? row.examples : [];
@@ -47,6 +49,7 @@ export class ProductionJobsService {
       jobId: row.job_id,
       status: 'accepted' === row.status ? 'queued' : row.status,
       requestedCount: row.requested_count,
+      selectedIndices: row.selected_indices,
       generatedCount,
       examples,
       error: row.error?.code ? row.error : null,
@@ -54,7 +57,7 @@ export class ProductionJobsService {
   }
 
   async startForOwner(sessionId: string, userId: string, value: unknown) {
-    const requestedCount = this.validateStart(value);
+    const { requestedCount, creatorJobId, selectedIndices } = this.validateStart(value);
     const jobId = randomUUID();
     await this.prisma.$transaction(async (tx) => {
       // Lock the conversation so concurrent starts cannot create two producer jobs.
@@ -76,6 +79,19 @@ export class ProductionJobsService {
       if (!creator || !Array.isArray(creator.examples) || 0 === creator.examples.length) {
         throw apiError(409, 'inventor_result_required', 'Inventor results must be ready before scaling');
       }
+      const examples = creator.examples;
+      if (creatorJobId !== undefined && creator.creator_job_id !== creatorJobId) {
+        throw apiError(409, 'creator_job_changed', 'Generation has changed; refresh its results');
+      }
+      const indices = selectedIndices ?? examples.map((_, index) => index);
+      if (indices.some((index) => index >= examples.length)) {
+        throw apiError(422, 'invalid_production_request', 'selectedIndices must refer to generated examples');
+      }
+      const seedExamples = indices.map((index) => examples[index]);
+      if (requestedCount < seedExamples.length || requestedCount % seedExamples.length !== 0) {
+        throw apiError(422, 'invalid_production_count',
+          `numTasks must be a multiple of the ${seedExamples.length} selected Inventor examples`);
+      }
       const existing = await tx.$queryRaw<Array<{ status: ProductionStatus }>>`
         SELECT status FROM benchmark_producer_jobs WHERE interview_session_id = ${sessionId}
       `;
@@ -88,7 +104,8 @@ export class ProductionJobsService {
           UPDATE benchmark_producer_jobs SET id = CAST(${jobId} AS uuid),
             creator_job_id = CAST(${creator.creator_job_id} AS uuid),
             brief = CAST(${JSON.stringify(creator.brief)} AS jsonb),
-            seed_examples = CAST(${JSON.stringify(creator.examples)} AS jsonb),
+            seed_examples = CAST(${JSON.stringify(seedExamples)} AS jsonb),
+            selected_indices = CAST(${JSON.stringify(indices)} AS jsonb),
             requested_count = ${requestedCount}, status = 'accepted',
             lease_token = NULL, lease_expires_at = NULL, attempt = 0,
             progress = NULL, progress_version = 0, result = NULL, result_hash = NULL,
@@ -98,12 +115,13 @@ export class ProductionJobsService {
       } else {
         await tx.$executeRaw`
           INSERT INTO benchmark_producer_jobs (
-            id, interview_session_id, creator_job_id, brief, seed_examples,
+            id, interview_session_id, creator_job_id, brief, seed_examples, selected_indices,
             requested_count, status
           ) VALUES (
             CAST(${jobId} AS uuid), ${sessionId}, CAST(${creator.creator_job_id} AS uuid),
             CAST(${JSON.stringify(creator.brief)} AS jsonb),
-            CAST(${JSON.stringify(creator.examples)} AS jsonb),
+            CAST(${JSON.stringify(seedExamples)} AS jsonb),
+            CAST(${JSON.stringify(indices)} AS jsonb),
             ${requestedCount}, 'accepted'
           )
         `;
@@ -138,10 +156,13 @@ export class ProductionJobsService {
             attempt = j.attempt + 1, progress_version = 0,
             progress = '{"phase":"starting","generated_examples":0}'::jsonb,
             updated_at = now()
-        FROM next_job WHERE j.id = next_job.id
+        FROM next_job, benchmark_creator_jobs creator
+        WHERE j.id = next_job.id AND creator.id = j.creator_job_id
         RETURNING j.id::text AS job_id, j.interview_session_id,
                   j.requested_count AS num_tasks, j.brief,
-                  j.seed_examples AS examples, j.lease_token::text,
+                  j.seed_examples AS examples,
+                  creator.result->>'dataset_type' AS dataset_type,
+                  j.lease_token::text,
                   j.attempt, j.progress
       `;
       return { job: rows[0] ?? null };
@@ -191,8 +212,8 @@ export class ProductionJobsService {
         SELECT requested_count FROM benchmark_producer_jobs WHERE id = CAST(${id} AS uuid)
       `;
       if (!rows[0]) throw apiError(404, 'job_not_found', 'Producer job not found');
-      if (result.examples.length !== rows[0].requested_count) {
-        throw apiError(422, 'wrong_example_count', 'Produced example count must match the request');
+      if (result.examples.length > rows[0].requested_count) {
+        throw apiError(422, 'wrong_example_count', 'Produced example count must not exceed the request');
       }
     } else {
       const error = result.error;
@@ -233,15 +254,37 @@ export class ProductionJobsService {
     if (!rows[0]) throw apiError(404, 'conversation_not_found', 'Conversation not found');
   }
 
-  private validateStart(value: unknown): number {
+  private validateStart(value: unknown): {
+    requestedCount: number; creatorJobId?: string; selectedIndices?: number[];
+  } {
     if (!value || typeof value !== 'object' || Array.isArray(value)) {
       throw apiError(422, 'invalid_production_request', 'Request body must be an object');
     }
-    const requestedCount = (value as Record<string, unknown>).numTasks;
+    const body = value as Record<string, unknown>;
+    const requestedCount = body.numTasks;
     if (!Number.isInteger(requestedCount) || Number(requestedCount) < 1 || Number(requestedCount) > 1000) {
       throw apiError(422, 'invalid_production_request', 'numTasks must be an integer from 1 to 1000');
     }
-    return requestedCount as number;
+    const creatorJobId = body.creatorJobId;
+    if (creatorJobId !== undefined && (typeof creatorJobId !== 'string' ||
+        !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(creatorJobId))) {
+      throw apiError(422, 'invalid_production_request', 'creatorJobId must be a UUID');
+    }
+    const selectedIndices = body.selectedIndices;
+    if (selectedIndices !== undefined && creatorJobId === undefined) {
+      throw apiError(422, 'invalid_production_request',
+        'creatorJobId is required with selectedIndices');
+    }
+    if (selectedIndices !== undefined && (!Array.isArray(selectedIndices) || selectedIndices.length < 1 ||
+        selectedIndices.length > 100 ||
+        selectedIndices.some((index) => !Number.isInteger(index) || index < 0) ||
+        new Set(selectedIndices).size !== selectedIndices.length)) {
+      throw apiError(422, 'invalid_production_request',
+        'selectedIndices must contain unique non-negative indices');
+    }
+    return { requestedCount: requestedCount as number,
+      creatorJobId: creatorJobId?.toLowerCase(),
+      selectedIndices: selectedIndices as number[] | undefined };
   }
 
   private jsonObject(value: unknown, field: string, maxBytes: number): Record<string, unknown> {

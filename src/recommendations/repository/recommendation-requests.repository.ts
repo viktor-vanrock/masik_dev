@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { publishedCatalogEntryWhere } from '@/catalog/catalog-entry/catalog-entry.visibility';
 import {
   ConversationStatus,
   RecommendationRequest,
@@ -6,6 +7,7 @@ import {
   RecommendationStatus,
 } from '@/generated/prisma/client';
 import { PrismaService } from '@/prisma/prisma.service';
+import { RecommendationCandidateReferenceService } from './recommendation-candidate-reference.service';
 import {
   CompleteRecommendationRequestInput,
   CompletedRecommendationRequest,
@@ -18,7 +20,10 @@ import {
 export class RecommendationRequestsRepository
 implements IRecommendationRequestsRepository
 {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly candidateReferences: RecommendationCandidateReferenceService
+  ) {}
 
   createPending(
     data: CreatePendingRecommendationRequestInput
@@ -51,35 +56,38 @@ implements IRecommendationRequestsRepository
 
       const candidatesById = new Map(
         data.candidatePayload.map((candidate) => [
-          candidate.benchmarkId,
+          candidate.testId,
           candidate,
         ])
       );
       const requestedIds = data.resultPayload.map(
-        (item) => item.benchmarkId
+        (item) => item.testId
       );
-      const activeRows = 0 === requestedIds.length
+      const publishedEntries = 0 === requestedIds.length
         ? []
-        : await transaction.benchmarkTest.findMany({
+        : await transaction.catalogEntry.findMany({
           where: {
-            id: { in: requestedIds },
-            deletedAt: null,
-            validationStatus: { in: ['published', 'validation'] },
-            benchmark: { deletedAt: null },
+            testId: { in: requestedIds },
+            ...publishedCatalogEntryWhere,
           },
-          select: { id: true, updatedAt: true },
+          select: { testId: true },
         });
+      const publishedIds = publishedEntries.map(({ testId }) => testId);
+      const activeRows = await this.candidateReferences.findActiveVersions(
+        transaction,
+        publishedIds
+      );
       const activeIds = new Set(
         activeRows
           .filter(
             (row) =>
-              row.updatedAt.toISOString() ===
+              row.sourceUpdatedAt.toISOString() ===
               candidatesById.get(row.id)?.sourceUpdatedAt
           )
           .map((row) => row.id)
       );
       const activeResults = data.resultPayload.filter((item) =>
-        activeIds.has(item.benchmarkId)
+        activeIds.has(item.testId)
       );
       const completedAt = new Date();
 
@@ -90,7 +98,7 @@ implements IRecommendationRequestsRepository
           retrievalVersion: data.retrievalVersion,
           retrievalDurationMs: data.retrievalDurationMs,
           candidatePayload: data.candidatePayload,
-          rerankerVersion: null, // Legacy column retained for historical requests.
+          rerankerVersion: data.rerankerVersion,
           resultPayload: activeResults,
           errorCode: null,
           errorMessage: null,
@@ -103,14 +111,14 @@ implements IRecommendationRequestsRepository
       for (const item of activeResults) {
         await transaction.recommendation.upsert({
           where: {
-            conversationId_benchmarkId: {
+            conversationId_testId: {
               conversationId: pending.conversationId,
-              benchmarkId: item.benchmarkId,
+              testId: item.testId,
             },
           },
           create: {
             conversationId: pending.conversationId,
-            benchmarkId: item.benchmarkId,
+            testId: item.testId,
           },
           update: { status: RecommendationStatus.pending },
         });
@@ -130,17 +138,17 @@ implements IRecommendationRequestsRepository
         : await transaction.recommendation.findMany({
           where: {
             conversationId: pending.conversationId,
-            benchmarkId: {
-              in: activeResults.map((item) => item.benchmarkId),
+            testId: {
+              in: activeResults.map((item) => item.testId),
             },
           },
+          orderBy: { createdAt: 'asc' },
         });
 
-      const rankById = new Map(activeResults.map((item) => [item.benchmarkId, item.rank]));
+      const rankById = new Map(activeResults.map((item) => [item.testId, item.rank]));
       recommendations.sort((left, right) =>
-        (rankById.get(left.benchmarkId) ?? 0) - (rankById.get(right.benchmarkId) ?? 0)
+        (rankById.get(left.testId) ?? 0) - (rankById.get(right.testId) ?? 0)
       );
-
       return { request, recommendations };
     });
   }
@@ -160,4 +168,5 @@ implements IRecommendationRequestsRepository
       },
     });
   }
+
 }

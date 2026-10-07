@@ -1,555 +1,95 @@
-# Benchmark Catalog Back — Developer & DevOps Guide
+# Бэкенд каталога бенчмарков
 
-## Quick Start
+Каталог помогает подобрать испытания для языковой модели, понять, что они проверяют, и посмотреть уже сохранённые результаты. Можно просматривать карточки, пользоваться фильтрами, запросить рекомендацию и предложить новый Test на модерацию.
 
+**Каталог не запускает испытания и не обучает модели.** Он хранит своё представление испытаний, справочники, метрики, результаты, пользователей и пользовательские сценарии. Описания самих Benchmark, Test и DatasetSubsample принадлежат отдельному **Benchmark Service**.
 
-```bash
-# Install dependencies
-npm install
+Документация описывает текущую реализацию после разделения сервисов. Проверена по коду 16 сентября 2026 года. Run, полноценные версии Test и ModelVersion — не существующие функции этой версии.
 
-# Start local PostgreSQL
-docker compose --env-file local/.env -f local/docker-compose.yml up -d
+## С чего начать
 
-# Create/apply a local migration
-npx prisma migrate dev --name migration_name
+Если вы впервые на проекте и не работаете с ML, читайте в таком порядке:
 
-# Generate Prisma Client
-npx prisma generate
+1. [Что делает проект и что означают его термины](docs/project-overview.md). Можно читать без открытия кода.
+2. [Правила предметной области](docs/benchmark-domain-contract.md): чем отличаются Benchmark, Test, Metric и результат.
+3. [Пользовательские процессы](docs/business-processes.md): просмотр, добавление, модерация, рекомендации и результаты.
+4. [Архитектура и устройство модулей](docs/architecture.md): схемы, ответственность сервисов, БД и Kafka.
 
-# Run app in watch mode
-npm run start:dev
+Для практической работы:
 
-# Build app
-npm run build
+- [API каталога с примерами запросов](docs/api-guide.md).
+- [Локальный запуск двух сервисов и загрузка исходных 40 Test](docs/local-development.md).
+- [Краткая инструкция DevOps по развёртыванию](docs/deployment.md).
+- [Какие бывают тесты и как их запускать безопасно](docs/testing.md).
+- [Рекомендации и интервьюер простыми словами](docs/recommendations-and-interviewer.md).
 
-# Open Prisma Studio
-npx prisma studio
+Документация Benchmark Service находится в его собственном репозитории: начните с его `README.md`. Для запуска этого сервиса без каталога не нужны файлы или БД каталога.
 
-# Apply migrations in deployment pipeline
-npx prisma migrate deploy
-```
+## Главное различие в названиях
 
-## 1. Project status
+| Название | Простое объяснение | Пример |
+| --- | --- | --- |
+| Benchmark | Группа испытаний | GPQA, MERA Text, BFCL |
+| Test / BenchmarkTest | Конкретное испытание внутри группы; обычно ему соответствует карточка в UI | GPQA Diamond, ruMMLU |
+| DatasetSubsample | Описанная часть данных одного Test; используется для показа его состава | Раздел Test с примерами определённого типа |
+| Metric / MetricDefinition | Что именно измеряем | Exact Match, pass@1 |
+| MetricResult | Уже полученное число для одного Test, одной модели и одной Metric | Доля точных ответов конкретной модели |
+| CatalogEntry | Решение каталога о публикации Test и сведения о модерации | Заявка автора в состоянии `validation` |
 
-Current backend stack:
+В интерфейсе слово «бенчмарк» иногда означает карточку Test. В коде `Benchmark` — её родительская группа. Например, исходный набор содержит **10 Benchmark и 40 Test**, а UI показывает «40 бенчмарков».
 
-- NestJS 11
-- PostgreSQL
-- Prisma 7 with PostgreSQL driver adapter
-- JWT access-token authentication
-- Users module with repository layer
-- Local PostgreSQL via Docker Compose
-
-Current API prefix:
+## Как это работает в целом
 
 ```text
-/api
+Пользователь → фронтенд → API каталога → БД каталога
+                              │
+                              └─ изменение Benchmark/Test
+                                 → Outbox → Kafka → Benchmark Service
+                                                       │
+                                                       ├─ своя БД
+                                                       └─ Outbox → Kafka
+                                                                    │
+                                         копия для чтения в каталоге ←┘
 ```
 
-Swagger is mounted at:
-
-```text
-/api
-```
-
-Current startup flow:
-
-1. NestJS starts.
-2. Prisma connects to PostgreSQL.
-3. `AdminSeeder` checks whether the development superuser exists.
-4. If the superuser is missing and `NODE_ENV=dev`, the user is created from environment variables.
-
----
-
-## 2. Current architecture
-
-### 2.1 Modules
-
-```text
-src/
-  auth/
-  users/
-  prisma/
-  configs/
-  common/
-```
-
-### 2.2 Data access pattern
-
-The Users module uses:
-
-```text
-Controller → Service → Repository → PrismaService → PostgreSQL
-```
-
-This structure is intentional:
-
-- Controllers handle HTTP.
-- Services contain business logic.
-- Repositories contain database queries.
-- PrismaService owns the Prisma Client connection.
-
-### 2.3 Repository abstraction
-
-The project uses an abstract repository class:
-
-```ts
-export abstract class IUsersRepository {}
-```
-
-It is registered as a Nest provider and implemented by `UsersRepository`.
-
-This keeps the service layer independent from Prisma-specific query code.
-
----
-
-## 3. Requirements
-
-Recommended local environment:
-
-- Node.js 22 LTS or 24 LTS
-- npm
-- Docker
-- Docker Compose
-
-The project has already been tested locally with PostgreSQL running in Docker.
-
----
-
-## 4. Environment variables
-
-### 4.1 Root `.env`
-
-Create a root `.env` file in the project root.
-
-Recommended local example:
-
-```env
-DB_NAME=benchmark_catalog
-DB_USER=admin
-DB_PWD=12345
-DB_HOST=localhost
-DB_PORT=5432
-
-DB_URL="postgresql://admin:12345@localhost:5432/benchmark_catalog?schema=public"
-
-NODE_ENV=dev
-
-JWT_ACCESS_SECRET=replace_me_with_a_long_random_secret
-JWT_ACCESS_EXPIRE=7d
-
-ADMIN_LOGIN=admin
-ADMIN_PASSWORD=Admin12345!
-```
-
-### 4.2 Variables currently not needed
-
-These values are not required in the current access-token-only implementation:
-
-```env
-JWT_REFRESH_SECRET=
-JWT_REFRESH_EXPIRE=
-ADMIN_EMAIL=
-```
-
-They may be added back later when refresh-token support is implemented or if the user model is extended.
-
----
-
-## 5. Local PostgreSQL
-
-The local Docker Compose file is located at:
-
-```text
-local/docker-compose.yml
-```
-
-### 5.1 Start database
-
-```bash
-docker compose --env-file local/.env -f local/docker-compose.yml up -d
-```
-
-### 5.2 Stop database
-
-```bash
-docker compose --env-file local/.env -f local/docker-compose.yml down
-```
-
-### 5.3 View logs
-
-```bash
-docker compose --env-file local/.env -f local/docker-compose.yml logs -f db
-```
-
-### 5.4 Current local database settings
-
-```text
-Database: benchmark_catalog
-User: admin
-Port: 5432
-Host from local NestJS process: localhost
-```
-
----
-
-## 6. Install dependencies
-
-```bash
-npm install
-```
-
-The project has:
-
-```json
-"postinstall": "prisma generate"
-```
-
-So Prisma Client generation runs automatically after normal dependency installation.
-
----
-
-## 7. Prisma workflow
-
-### 7.1 Schema location
-
-```text
-prisma/schema.prisma
-```
-
-### 7.2 Prisma config
-
-```text
-prisma.config.ts
-```
-
-The project uses:
-
-- `prisma-client`
-- generated client output in `src/generated/prisma`
-- CommonJS module format for compatibility with the current NestJS build setup
-
-### 7.3 Generate Prisma Client manually
-
-Run this after schema changes when needed:
-
-```bash
-npx prisma generate
-```
-
-### 7.4 Create and apply a development migration
-
-Use this only for local development:
-
-```bash
-npx prisma migrate dev --name migration_name
-```
-
-Example:
-
-```bash
-npx prisma migrate dev --name create_users
-```
-
-### 7.5 Apply migrations in CI / production-like environments
-
-Use:
-
-```bash
-npx prisma migrate deploy
-```
-
-This should be part of the deployment pipeline, not a manual developer habit for local feature work.
-
-### 7.6 Open Prisma Studio
-
-```bash
-npx prisma studio
-```
-
----
-
-## 8. Recommended npm scripts
-
-Current scripts are valid, but the following additions are recommended for developer and CI convenience:
-
-```json
-{
-  "scripts": {
-    "build": "nest build",
-    "prebuild": "prisma generate",
-    "postinstall": "prisma generate",
-
-    "start": "nest start",
-    "start:dev": "nest start --watch",
-    "start:debug": "nest start --debug --watch",
-    "start:prod": "node dist/main",
-
-    "db:up": "docker compose --env-file local/.env -f local/docker-compose.yml up -d",
-    "db:down": "docker compose --env-file local/.env -f local/docker-compose.yml down",
-    "db:logs": "docker compose --env-file local/.env -f local/docker-compose.yml logs -f db",
-
-    "prisma:generate": "prisma generate",
-    "prisma:migrate:dev": "prisma migrate dev",
-    "prisma:migrate:deploy": "prisma migrate deploy",
-    "prisma:studio": "prisma studio",
-
-    "format": "prettier --write \"src/**/*.ts\" \"test/**/*.ts\"",
-    "lint": "eslint \"{src,apps,libs,test}/**/*.ts\"",
-    "lint:fix": "eslint \"{src,apps,libs,test}/**/*.ts\" --fix",
-
-    "test": "jest",
-    "test:watch": "jest --watch",
-    "test:cov": "jest --coverage",
-    "test:debug": "node --inspect-brk -r tsconfig-paths/register -r ts-node/register node_modules/.bin/jest --runInBand",
-    "test:e2e": "jest --config ./test/jest-e2e.json"
-  }
-}
-```
-
-### Why `prebuild` is useful
-
-`prebuild` makes sure the generated Prisma Client exists before a production build or CI build.
-
----
-
-## 9. Run the project locally
-
-### 9.1 Typical first launch
-
-```bash
-npm install
-docker compose --env-file local/.env -f local/docker-compose.yml up -d
-npx prisma migrate dev
-npm run start:dev
-```
-
-### 9.2 Expected successful startup logs
-
-A healthy startup currently looks similar to:
-
-```text
-Prisma connected to PostgreSQL
-UsersModule dependencies initialized
-AuthModule dependencies initialized
-Nest application successfully started
-```
-
-On the first development start, the app may also create the superuser:
-
-```text
-Seeded SuperUser: admin
-```
-
-On later starts:
-
-```text
-SuperUser "admin" already exists, seed skipped
-```
-
----
-
-## 10. Authentication
-
-### 10.1 Current auth mode
-
-Current MVP implementation uses:
-
-```text
-JWT Access Token only, delivered via an HttpOnly cookie
-```
-
-The token is never returned in the response body — it is only ever set as the
-`access_token` HttpOnly cookie by `POST /auth/login` / `POST /auth/register`. There is
-no Bearer token transport.
-
-Refresh token support is intentionally not active yet.
-
-### 10.2 Login
-
-```http
-POST /api/auth/login
-```
-
-Body:
-
-```json
-{
-  "username": "admin",
-  "password": "Admin12345!"
-}
-```
-
-Response:
-
-```json
-{
-  "success": true
-}
-```
-
-An HttpOnly `access_token` cookie is set on the response.
-
-### 10.3 Register
-
-```http
-POST /api/auth/register
-```
-
-Current accepted body:
-
-```json
-{
-  "username": "user_1",
-  "password": "Str0ngP@ssw0rd!"
-}
-```
-
-Response:
-
-```json
-{
-  "success": true
-}
-```
-
-An HttpOnly `access_token` cookie is set on the response.
-
-### 10.4 Using the access token
-
-Protected endpoints are authenticated via the `access_token` HttpOnly cookie — there is
-no `Authorization: Bearer` header to set. Swagger UI cannot exercise HttpOnly cookies
-interactively; use a real browser session or `curl --cookie`.
-
----
-
-## 11. Users API
-
-### 11.1 Create user
-
-```http
-POST /api/users
-```
-
-Body:
-
-```json
-{
-  "username": "example_user",
-  "password": "Str0ngP@ssw0rd!"
-}
-```
-
-### 11.2 Get users list
-
-```http
-GET /api/users?page=1&limit=10
-```
-
-Search example:
-
-```http
-GET /api/users?page=1&limit=10&search=admin
-```
-
-Sort example:
-
-```http
-GET /api/users?page=1&limit=10&sortColumn=createdAt&sortDirection=DESC
-```
-
-Supported sort columns in the current repository:
-
-```text
-createdAt
-username
-role
-```
-
-### 11.3 Get user by ID
-
-```http
-GET /api/users/:id
-```
-
-### 11.4 Update user
-
-```http
-PATCH /api/users/:id
-```
-
-Body:
-
-```json
-{
-  "username": "renamed_user"
-}
-```
-
-or:
-
-```json
-{
-  "password": "NewStr0ngP@ssw0rd!"
-}
-```
-
-### 11.5 Delete user
-
-```http
-DELETE /api/users/:id
-```
-
----
-
-## 12. Postman testing
-
-A ready Postman collection and environment were prepared separately.
-
-Recommended execution order:
-
-1. Login seeded admin
-2. Create test user
-3. Get users with search and pagination
-4. Get user by id
-5. Patch user
-6. Delete user
-7. Verify deleted user returns 404
-8. Run negative auth checks
-
-Before running, set the Postman environment variable:
-
-```text
-admin_password
-```
-
-to the value of your local `ADMIN_PASSWORD`.
-
----
-
-## 14. Git hygiene
-
-Recommended `.gitignore` entries:
-
-```gitignore
-node_modules/
-dist/
-.env
-*.tsbuildinfo
-/src/generated/prisma/
-.DS_Store
-```
-
-Keep tracked:
-
-```text
-prisma/schema.prisma
-prisma/migrations/
-prisma.config.ts
-```
-
----
-
-## External API metrics
-
-Vault-backed external endpoints for metric definitions, models and metric results are documented in [`docs/external-metrics-api.md`](docs/external-metrics-api.md).
+Открытие карточки не требует HTTP-вызова Benchmark Service: каталог читает свою копию, полученную из Kafka. При изменении он возвращает номер операции; интерфейс ждёт подтверждения, а не считает сам факт отправки успешным сохранением.
+
+Подробная схема с внешними модельными сервисами и объяснением очередей — в [архитектуре](docs/architecture.md).
+
+## Быстрые ориентиры для разработчика
+
+| Что ищете | Где смотреть |
+| --- | --- |
+| Общие настройки HTTP, `/api`, проверка входных данных | `src/configure-application.ts`, `src/main.ts` |
+| Чтение карточек, фильтры и группировка каталога | `src/catalog/projection/`, `src/catalog/catalog-view/` |
+| Запись в Benchmark Service через Kafka | `src/benchmark-service/integration/` |
+| Статус асинхронной записи | `benchmark-command-status.service.ts` в том же модуле |
+| Модерация и заявки автора | `src/catalog/catalog-entry/` |
+| Таксономия и справочники | `src/catalog/settings/` |
+| Метрики, модели и результаты | `src/metrics/` |
+| Поиск по смыслу и поисковый индекс | `src/catalog/search/` |
+| Подбор и выбор рекомендаций | `src/recommendations/` |
+| Диалоги и соединение с интервьюером | `src/conversations/` |
+| Предложенные гипотезы | `src/hypotheses/` |
+| Внешнее API и ключи доступа | `src/external-api/`, `src/vault/` |
+| Таблицы каталога | `prisma/models/` |
+| Тесты с настоящей БД | `test/` |
+
+Техническая основа: TypeScript, NestJS, PostgreSQL с pgvector, Prisma, Kafka и Socket.IO. Каждый из этих компонентов объяснён в документации, знания ML для чтения не требуются.
+
+## Адреса при обычном локальном запуске
+
+| Компонент | Адрес |
+| --- | --- |
+| UI | `http://127.0.0.1:5173/` |
+| API каталога | `http://127.0.0.1:3000/api` |
+| Swagger каталога | `http://127.0.0.1:3000/api` |
+| API Benchmark Service | `http://127.0.0.1:3100/api/v1` |
+| Swagger Benchmark Service | `http://127.0.0.1:3100/api/docs` |
+| Socket.IO каталога | `/api/socket.io` на сервере каталога |
+
+Адреса PostgreSQL и Kafka задаются настройками окружения; это не обязательные адреса Dev/Prod. [Инструкция локального запуска](docs/local-development.md) не требует изменения nginx или конфигурации деплоя.
+
+## О старых документах
+
+В `docs/` остаются отчёты проверок и планы, написанные до физического разделения. Документы, отмеченные как исторические, нужны для истории решений, **не для описания текущего запуска или API**. При противоречии ориентируйтесь на документы из раздела «С чего начать», затем на текущие контроллеры и тесты.

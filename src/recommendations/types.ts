@@ -12,7 +12,7 @@ export type RecommendationWithConversation =
 
 export type CreateRecommendationsParams = {
   conversationId: string;
-  benchmarkIds: string[];
+  testIds: string[];
 };
 
 export type UpdateRecommendationStatusParams = {
@@ -22,6 +22,11 @@ export type UpdateRecommendationStatusParams = {
     | typeof RecommendationStatus.rejected;
 };
 
+export type UpdateRecommendationStatusResult = Readonly<{
+  recommendation: Recommendation;
+  transitioned: boolean;
+}>;
+
 export type CreateRecommendationRequestParams = {
   conversationId: string;
   query: string;
@@ -29,17 +34,18 @@ export type CreateRecommendationRequestParams = {
 };
 
 export type RecommendationCandidateSnapshot = Readonly<{
-  benchmarkId: string;
+  testId: string;
   document: string;
   score: number;
   sourceUpdatedAt: string;
 }>;
 
 export type RecommendationResultItem = Readonly<{
-  benchmarkId: string;
-  rank: number;
   explanation?: string;
+  testId: string;
+  rank: number;
   score: number;
+  rerankScore: number | null;
   sourceUpdatedAt: string;
 }>;
 
@@ -49,8 +55,9 @@ export type RecommendationResultNotification =
     requestId: string;
     conversationId: string;
     retrievalVersion: string;
+    label?: string;
     recommendations: readonly Recommendation[];
-    explanations?: readonly { benchmarkId: string; explanation?: string }[];
+    explanations?: readonly { testId: string; explanation?: string }[];
   }>
   | Readonly<{
     status: 'failed';

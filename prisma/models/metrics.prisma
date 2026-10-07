@@ -61,53 +61,30 @@ model MetricDefinition {
   maxValue    Decimal? @map("max_value") @db.Decimal(12, 6)
   targetValue Decimal? @map("target_value") @db.Decimal(12, 6)
 
-  evaluationLogic              String? @map("evaluation_logic") @db.Text
-  requiredGigaChatQualityLevel String? @map("required_gigachat_quality_level") @db.Text
-
   metadata Json @default("{}") @db.JsonB
 
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  benchmarkTests BenchmarkTestMetric[]
-  results        MetricResult[]
-  uploadRows     MetricUploadRow[]
+  results    MetricResult[]
+  uploadRows MetricUploadRow[]
 
   @@index([priorityId])
   @@index([directionId])
   @@map("metric_definitions")
 }
 
-model BenchmarkTestMetric {
-  testId   String @map("test_id") @db.VarChar(160)
-  metricId String @map("metric_id") @db.Uuid
-
-  sortOrder Int @default(0) @map("sort_order")
-
-  test   BenchmarkTest    @relation(fields: [testId], references: [id], onDelete: Cascade)
-  metric MetricDefinition @relation(fields: [metricId], references: [id], onDelete: Cascade)
-
-  @@id([testId, metricId])
-  @@index([metricId])
-  @@map("benchmark_test_metrics")
-}
-
 model MetricResult {
   id String @id @default(uuid()) @db.Uuid
 
-  runId String? @map("run_id") @db.Uuid
+  // External aggregate identifiers. Result history is Catalog-owned and must
+  // survive source-service lifecycle changes.
+  benchmarkId String @map("benchmark_id") @db.VarChar(160)
 
-  benchmarkId String    @map("benchmark_id") @db.VarChar(160)
-  benchmark   Benchmark @relation(fields: [benchmarkId], references: [id], onDelete: Cascade)
-
-  testId String        @map("test_id") @db.VarChar(160)
-  test   BenchmarkTest @relation(fields: [testId], references: [id], onDelete: Cascade)
-
-  subsetId String?        @map("subset_id") @db.VarChar(160)
-  subset   DatasetSubset? @relation(fields: [subsetId], references: [id], onDelete: SetNull)
+  testId String @map("test_id") @db.VarChar(160)
 
   metricId String           @map("metric_id") @db.Uuid
-  metric   MetricDefinition @relation(fields: [metricId], references: [id], onDelete: Cascade)
+  metric   MetricDefinition @relation(fields: [metricId], references: [id], onDelete: Restrict)
 
   modelId String @map("model_id") @db.VarChar(160)
   model   Model  @relation(fields: [modelId], references: [id], onDelete: Cascade)
@@ -121,7 +98,6 @@ model MetricResult {
   rawModelName     String? @map("raw_model_name") @db.VarChar(500)
   rawBenchmarkName String? @map("raw_benchmark_name") @db.VarChar(500)
   rawTestName      String? @map("raw_test_name") @db.VarChar(500)
-  rawSubsetName    String? @map("raw_subset_name") @db.VarChar(500)
   rawMetricName    String? @map("raw_metric_name") @db.VarChar(255)
 
   metadata Json @default("{}") @db.JsonB
@@ -132,31 +108,25 @@ model MetricResult {
   uploadRows MetricUploadRow[]
 
   @@index([benchmarkId, testId, metricId, modelId, obtainedAt])
-  @@index([subsetId])
-  @@index([runId])
   @@map("metric_results")
 }
 
 model MetricUploadRow {
   id String @id @default(uuid()) @db.Uuid
 
-  runId String? @map("run_id") @db.Uuid
-
   modelId      String? @map("model_id") @db.VarChar(160)
   model        Model?  @relation(fields: [modelId], references: [id], onDelete: SetNull)
   rawModelName String  @map("raw_model_name") @db.VarChar(500)
 
-  benchmarkId      String?    @map("benchmark_id") @db.VarChar(160)
-  benchmark        Benchmark? @relation(fields: [benchmarkId], references: [id], onDelete: SetNull)
+  // Benchmark/Test are owned by benchmark-service. Import staging keeps their
+  // resolved identifiers without cross-service foreign keys.
+  benchmarkId      String? @map("benchmark_id") @db.VarChar(160)
   rawBenchmarkName String     @map("raw_benchmark_name") @db.VarChar(500)
 
-  testId      String?        @map("test_id") @db.VarChar(160)
-  test        BenchmarkTest? @relation(fields: [testId], references: [id], onDelete: SetNull)
+  testId      String? @map("test_id") @db.VarChar(160)
   rawTestName String         @map("raw_test_name") @db.VarChar(500)
 
-  subsetId      String?        @map("subset_id") @db.VarChar(160)
-  subset        DatasetSubset? @relation(fields: [subsetId], references: [id], onDelete: SetNull)
-  rawSubsetName String?        @map("raw_subset_name") @db.VarChar(500)
+  rawSubsampleName String? @map("raw_subsample_name") @db.VarChar(500)
 
   metricId      String?           @map("metric_id") @db.Uuid
   metric        MetricDefinition? @relation(fields: [metricId], references: [id], onDelete: SetNull)
@@ -179,7 +149,7 @@ model MetricUploadRow {
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  @@index([modelId, benchmarkId, testId, subsetId, metricId, obtainedAt])
+  @@index([modelId, benchmarkId, testId, metricId, obtainedAt], map: "metric_upload_rows_lookup_idx")
   @@index([rawModelName, rawBenchmarkName, rawTestName, rawMetricName])
   @@index([importBatchId, sourceRowNumber])
   @@map("metric_upload_rows")

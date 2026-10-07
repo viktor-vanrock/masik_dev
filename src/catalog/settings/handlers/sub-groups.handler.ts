@@ -8,23 +8,22 @@ import {
 import { InfiniteDataResponseType } from '@/common/types/infiniteDataResponse.type';
 import { Prisma } from '@/generated/prisma/client';
 import { PrismaService } from '@/prisma/prisma.service';
+import { CatalogTestUsageService } from '../catalog-test-usage.service';
 import { DictionaryItemType } from '../dictionary.types';
 import { CreateSubGroupDto } from '../dto/createSubGroup.dto';
 import { DictionaryListQueryDto } from '../dto/dictionaryListQuery.dto';
 import { UpdateSubGroupDto } from '../dto/updateSubGroup.dto';
-import {
-  ACTIVE_TEST_FILTER,
-  mapDictionaryRow,
-  validateDto,
-  withUniqueConflict,
-} from '../settings.utils';
+import { mapDictionaryRow, validateDto, withUniqueConflict } from '../settings.utils';
 import { IDictionaryHandler } from './dictionary-handler.interface';
 
 @Injectable()
 export class SubGroupsHandler extends IDictionaryHandler {
   private readonly logger = new Logger(SubGroupsHandler.name);
 
-  constructor(private readonly prisma: PrismaService) {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly testUsage: CatalogTestUsageService
+  ) {
     super();
   }
 
@@ -149,18 +148,11 @@ export class SubGroupsHandler extends IDictionaryHandler {
   }
 
   async countUsage(id: string): Promise<number> {
-    return this.prisma.benchmarkTestSubGroup.count({
-      where: { subGroupId: id, test: ACTIVE_TEST_FILTER },
-    });
+    return this.testUsage.count('subGroupIds', id);
   }
 
   private async batchCountUsage(ids: string[]): Promise<Map<string, number>> {
-    const rows = await this.prisma.benchmarkTestSubGroup.groupBy({
-      by: ['subGroupId'],
-      where: { subGroupId: { in: ids }, test: ACTIVE_TEST_FILTER },
-      _count: { _all: true },
-    });
-    return new Map(rows.map((r) => [r.subGroupId, r._count._all]));
+    return this.testUsage.countMany('subGroupIds', ids);
   }
 
   private async assertParentExists(macroGroupId: string): Promise<void> {

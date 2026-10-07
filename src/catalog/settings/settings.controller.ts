@@ -269,7 +269,7 @@ export class SettingsController {
   })
   @ApiConflictResponse({
     description:
-      'Entry is in use by active benchmark tests, dataset subsets, or child dictionary rows',
+      'Entry is in use by active benchmark tests or child dictionary rows',
   })
   async softDelete(
     @Param('category') category: string,

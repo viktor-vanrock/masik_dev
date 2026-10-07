@@ -28,13 +28,9 @@ describe('Durable Inventor conversation handoff (PostgreSQL)', () => {
       CREATE TABLE conversations (id uuid PRIMARY KEY, user_id text NOT NULL,
         status "ConversationStatus" NOT NULL DEFAULT 'active', intent text NOT NULL DEFAULT 'create_new',
         updated_at timestamptz NOT NULL DEFAULT now());
+      CREATE TABLE messages (id uuid PRIMARY KEY);
     `);
-    const initial = readFileSync(resolve('prisma/migrations/20260903090000_interviewer_integration_pgvector/migration.sql'), 'utf8');
-    await db.exec(initial.match(/CREATE TABLE benchmark_creator_jobs \([\s\S]*?\n\);/)![0]);
-    for (const name of ['20260915120000_inventor_job_execution', '20260917120000_inventor_progress_version',
-      '20260921150000_restore_conversation_generation', '20260922150000_inventor_job_cancellation']) {
-      await db.exec(readFileSync(resolve('prisma/migrations', name, 'migration.sql'), 'utf8'));
-    }
+    await db.exec(readFileSync(resolve('prisma/migrations/20261002010000_add_generation_jobs/migration.sql'), 'utf8'));
     const adapter = (connection: { query: PGlite['query'] }): unknown => ({
       $queryRaw: async (strings: TemplateStringsArray, ...values: unknown[]) => {
         const sql = Prisma.sql(strings, ...values);
@@ -182,11 +178,13 @@ describe('Durable Inventor conversation handoff (PostgreSQL)', () => {
     expect(await service.cancelForOwner(sessionId, 'owner', String(job.job_id))).toMatchObject({ status: 'succeeded', examples });
   });
 
-  it('rejects old summaries and requests not attached to a creation conversation', async () => {
+  it('rejects invalid briefs but accepts tool generation from the conversational search mode', async () => {
     for (const change of [{ schema_version: '2.0' }, { brief: { label: 'Summary' } }, { num_tasks: 0 }, { num_tasks: 101 }, { num_tasks: '2' }]) {
       await expect(service.accept({ ...request, ...change })).rejects.toMatchObject({ status: 422 });
     }
     await db.exec('UPDATE conversations SET intent = \'find_existing\'');
-    await expect(service.accept(request)).rejects.toMatchObject({ status: 404 });
+    await expect(service.accept(request)).resolves.toMatchObject({ status: 'accepted' });
+    const state = await db.query('SELECT status, intent FROM conversations');
+    expect(state.rows[0]).toMatchObject({ status: 'generating', intent: 'create_new' });
   });
 });

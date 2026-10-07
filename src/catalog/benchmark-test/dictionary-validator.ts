@@ -104,15 +104,14 @@ export class DictionaryValidator {
 
     await this.assertSubGroupConsistency(tx, dto);
     await this.assertSubdomainConsistency(tx, dto);
-    await this.assertSubDatasetConsistency(tx, dto);
   }
 
   private async assertSingleFk(
     finder: (id: string) => Promise<DictRowWithId | null>,
-    id: string | undefined,
+    id: string | null | undefined,
     fieldName: string
   ): Promise<void> {
-    if (id === undefined) return;
+    if (id === undefined || null === id) return;
     const row = await finder(id);
     if (!row) {
       throw new BadRequestException(
@@ -127,11 +126,12 @@ export class DictionaryValidator {
     fieldName: string
   ): Promise<void> {
     if (!ids || !ids.length) return;
-    const rows = await finder(ids);
-    if (rows.length === ids.length) return;
+    const uniqueIds = [...new Set(ids)];
+    const rows = await finder(uniqueIds);
+    if (rows.length === uniqueIds.length) return;
 
     const found = new Set(rows.map((r) => r.id));
-    const missing = ids.filter((id) => !found.has(id));
+    const missing = uniqueIds.filter((id) => !found.has(id));
     throw new BadRequestException(
       `${fieldName}: dictionary id(s) "${missing.join(', ')}" do not exist or are deleted`
     );
@@ -206,66 +206,4 @@ export class DictionaryValidator {
     }
   }
 
-  /**
-   * Per §4.8 the same parent-child rule applies to dataset-subset payload:
-   * each subset's `subdomainIds[*].domainId` must be in its `domainIds`.
-   */
-  private async assertSubDatasetConsistency(
-    tx: Prisma.TransactionClient,
-    dto: CreateBenchmarkTestDto | UpdateBenchmarkTestDto
-  ): Promise<void> {
-    if (!dto.subDatasets || !dto.subDatasets.length) return;
-
-    await Promise.all(
-      dto.subDatasets.map(async (subset, index) => {
-        await this.assertSingleFk(
-          (id) =>
-            tx.dictTaskType.findFirst({
-              where: { id, deletedAt: null },
-              select: { id: true },
-            }),
-          subset.taskTypeId,
-          `subDatasets[${index}].taskTypeId`
-        );
-        await this.assertManyFk(
-          (ids) =>
-            tx.dictDomain.findMany({
-              where: { id: { in: ids }, deletedAt: null },
-              select: { id: true },
-            }),
-          subset.domainIds,
-          `subDatasets[${index}].domainIds`
-        );
-
-        if (!subset.subdomainIds || !subset.subdomainIds.length) return;
-
-        if (!subset.domainIds || !subset.domainIds.length) {
-          throw new BadRequestException(
-            `subDatasets[${index}].subdomainIds: domainIds is required and must be non-empty`
-          );
-        }
-
-        const rows = await tx.dictSubdomain.findMany({
-          where: { id: { in: subset.subdomainIds }, deletedAt: null },
-          select: { id: true, domainId: true },
-        });
-
-        if (rows.length !== subset.subdomainIds.length) {
-          const found = new Set(rows.map((r) => r.id));
-          const missing = subset.subdomainIds.filter((id) => !found.has(id));
-          throw new BadRequestException(
-            `subDatasets[${index}].subdomainIds: dictionary id(s) "${missing.join(', ')}" do not exist or are deleted`
-          );
-        }
-
-        const allowedDomains = new Set(subset.domainIds);
-        const mismatched = rows.filter((r) => !allowedDomains.has(r.domainId));
-        if (mismatched.length) {
-          throw new BadRequestException(
-            `subDatasets[${index}].subdomainIds: ids "${mismatched.map((r) => r.id).join(', ')}" do not belong to any of the supplied domainIds`
-          );
-        }
-      })
-    );
-  }
 }

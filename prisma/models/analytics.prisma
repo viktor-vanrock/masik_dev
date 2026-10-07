@@ -10,11 +10,11 @@ model AnalyticsEvent {
 
   type AnalyticsEventType
 
-  benchmarkId String?    @map("benchmark_id") @db.VarChar(160)
-  benchmark   Benchmark? @relation(fields: [benchmarkId], references: [id], onDelete: SetNull)
+  // External identifiers owned by benchmark-service. Analytics keeps them as
+  // dimensions, not as cross-service foreign keys.
+  benchmarkId String? @map("benchmark_id") @db.VarChar(160)
 
-  benchmarkTestId String?        @map("benchmark_test_id") @db.VarChar(160)
-  benchmarkTest   BenchmarkTest? @relation(fields: [benchmarkTestId], references: [id], onDelete: SetNull)
+  benchmarkTestId String? @map("benchmark_test_id") @db.VarChar(160)
 
   userId        String? @map("user_id") @db.VarChar(160)
   sessionIdHash String? @map("session_id_hash") @db.VarChar(64)

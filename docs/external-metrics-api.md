@@ -1,5 +1,7 @@
 # External Metrics API
 
+> **Дополнительные технические материалы.** Общую картину текущих двух сервисов и практические ограничения смотрите в [новом руководстве](api-guide.md). Этот файл сохраняет детали отдельного модуля; при противоречии с текущими маршрутами/границами ответственности используйте новое руководство и код.
+
 The external metrics API is protected by the same Vault Transit-backed API keys
 as the external benchmark-test API.
 

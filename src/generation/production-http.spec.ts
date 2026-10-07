@@ -17,7 +17,7 @@ describe('Production HTTP authorization', () => {
   let app: NestExpressApplication;
   const id = '14a2b43e-8935-4077-a30e-635f708d904f';
   const view = { jobId: null, status: 'none', requestedCount: null,
-    generatedCount: 0, examples: [], error: null };
+    generatedCount: 0, examples: [], error: null, selectedIndices: [] };
   const service = { getForOwner: jest.fn().mockResolvedValue(view),
     startForOwner: jest.fn().mockResolvedValue(view),
     claim: jest.fn().mockResolvedValue({ job: null }),
@@ -50,15 +50,16 @@ describe('Production HTTP authorization', () => {
   beforeEach(() => jest.clearAllMocks());
 
   it('protects owner reads and starts with login and browser CSRF', async () => {
+    const body = { numTasks: 10, creatorJobId: id, selectedIndices: [0, 2] };
     await request(app.getHttpServer()).get(`/api/conversations/${id}/production`).expect(401);
     await request(app.getHttpServer()).get(`/api/conversations/${id}/production`)
       .set('Cookie', cookie).expect(200, view);
     await request(app.getHttpServer()).post(`/api/conversations/${id}/production`)
-      .set('Cookie', cookie).send({ numTasks: 10 }).expect(403);
+      .set('Cookie', cookie).send(body).expect(403);
     await request(app.getHttpServer()).post(`/api/conversations/${id}/production`)
       .set('Cookie', cookie).set('Origin', 'http://localhost:5173')
-      .send({ numTasks: 10 }).expect(200, view);
-    expect(service.startForOwner).toHaveBeenCalledWith(id, 'owner', { numTasks: 10 });
+      .send(body).expect(200, view);
+    expect(service.startForOwner).toHaveBeenCalledWith(id, 'owner', body);
   });
 
   it('requires the factory token for worker actions', async () => {

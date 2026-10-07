@@ -30,4 +30,9 @@ export class InterviewerBenchmarkSearchController {
   searchTests(@Body() body: InterviewerBenchmarkSearchDto) {
     return this.search.searchForLegacyInterviewer(body.query, body.top_k);
   }
+
+  @Post('search-agent')
+  searchForAgent(@Body() body: InterviewerBenchmarkSearchDto) {
+    return this.search.searchForInterviewerAgent(body.query, body.top_k);
+  }
 }

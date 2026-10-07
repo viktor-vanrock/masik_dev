@@ -1,95 +1,60 @@
-import { Prisma } from '@/generated/prisma/client';
+import {
+  BenchmarkValidationStatus,
+} from '@/generated/prisma/client';
 
-const dictionaryNameSelect = {
-  name: true,
-  nameEn: true,
-} as const;
+type SearchNamePair = Readonly<{ name: string; nameEn: string }>;
 
-export const benchmarkSearchSourceSelect = {
-  id: true,
-  name: true,
-  nameEn: true,
-  description: true,
-  descriptionEn: true,
-  shortDescription: true,
-  taskDescription: true,
-  instructions: true,
-  instructionsEn: true,
-  contextFieldFormat: true,
-  answerFieldFormat: true,
-  evaluationLogic: true,
-  recommendedMetricsDescription: true,
-  requiredGigaChatQualityLevel: true,
-  validationStatus: true,
-  deletedAt: true,
-  updatedAt: true,
-  benchmark: {
-    select: {
-      name: true,
-      nameEn: true,
-      description: true,
-      descriptionEn: true,
-      deletedAt: true,
-    },
-  },
-  macroGroup: { select: dictionaryNameSelect },
-  taskType: { select: dictionaryNameSelect },
-  language: { select: dictionaryNameSelect },
-  difficulty: { select: dictionaryNameSelect },
-  skills: {
-    select: { skill: true },
-    orderBy: { sortOrder: 'asc' },
-  },
-  abilityTags: {
-    select: { tag: true },
-    orderBy: { sortOrder: 'asc' },
-  },
-  subGroups: {
-    select: { subGroup: { select: dictionaryNameSelect } },
-    orderBy: { sortOrder: 'asc' },
-  },
-  abilityTaxons: {
-    select: { abilityTaxon: { select: dictionaryNameSelect } },
-    orderBy: { sortOrder: 'asc' },
-  },
-  domains: {
-    select: { domain: { select: dictionaryNameSelect } },
-    orderBy: { sortOrder: 'asc' },
-  },
-  subdomains: {
-    select: { subdomain: { select: dictionaryNameSelect } },
-    orderBy: { sortOrder: 'asc' },
-  },
-  modalities: {
-    select: { modality: { select: dictionaryNameSelect } },
-    orderBy: { sortOrder: 'asc' },
-  },
-  capabilities: {
-    select: { capability: { select: dictionaryNameSelect } },
-    orderBy: { sortOrder: 'asc' },
-  },
-  subDatasets: {
-    select: {
-      name: true,
-      nameEn: true,
-      description: true,
-      split: true,
-      taskType: { select: dictionaryNameSelect },
-      domains: {
-        select: { domain: { select: dictionaryNameSelect } },
-        orderBy: { sortOrder: 'asc' },
-      },
-      subdomains: {
-        select: { subdomain: { select: dictionaryNameSelect } },
-        orderBy: { sortOrder: 'asc' },
-      },
-    },
-    orderBy: { sortOrder: 'asc' },
-  },
-} satisfies Prisma.BenchmarkTestSelect;
-
-export type BenchmarkSearchSource = Prisma.BenchmarkTestGetPayload<{
-  select: typeof benchmarkSearchSourceSelect;
+/**
+ * Catalog-owned representation used to build retrieval documents. It is
+ * intentionally independent of the legacy BenchmarkTest Prisma relations so
+ * the same builder can consume the benchmark-service projection.
+ */
+export type BenchmarkSearchSource = Readonly<{
+  id: string;
+  name: string;
+  nameEn: string;
+  description: string | null;
+  descriptionEn: string | null;
+  shortDescription: string | null;
+  taskDescription: string | null;
+  instructions: string | null;
+  instructionsEn: string | null;
+  contextFieldFormat: string | null;
+  answerFieldFormat: string | null;
+  evaluationLogic: string | null;
+  recommendedMetricsDescription: string | null;
+  requiredGigaChatQualityLevel: string | null;
+  deletedAt: Date | null;
+  updatedAt: Date;
+  benchmark: Readonly<{
+    name: string;
+    nameEn: string;
+    description: string | null;
+    descriptionEn: string | null;
+    deletedAt: Date | null;
+  }>;
+  macroGroup: SearchNamePair | null;
+  taskType: SearchNamePair | null;
+  language: SearchNamePair | null;
+  difficulty: SearchNamePair | null;
+  skills: readonly string[];
+  abilityTags: readonly string[];
+  subGroups: readonly SearchNamePair[];
+  abilityTaxons: readonly SearchNamePair[];
+  domains: readonly SearchNamePair[];
+  subdomains: readonly SearchNamePair[];
+  modalities: readonly SearchNamePair[];
+  capabilities: readonly SearchNamePair[];
+  datasetSubsamples: ReadonlyArray<{
+    name: string;
+    nameEn: string | null;
+    description: string | null;
+    split: string | null;
+  }>;
+  catalogEntry: Readonly<{
+    status: BenchmarkValidationStatus;
+    archivedAt: Date | null;
+  }> | null;
 }>;
 
 export type EmbeddingVector = Readonly<{
@@ -99,7 +64,7 @@ export type EmbeddingVector = Readonly<{
 }>;
 
 export type BenchmarkRetrievalCandidate = Readonly<{
-  benchmarkId: string;
+  testId: string;
   document: string;
   score: number;
   sourceUpdatedAt: string;
@@ -122,7 +87,7 @@ export type SearchDocumentUpsert = Readonly<{
 }>;
 
 export type SearchDocumentRow = Readonly<{
-  benchmarkId: string;
+  testId: string;
   document: string;
   vectorScore: number;
   score: number;

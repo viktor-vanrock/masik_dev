@@ -6,7 +6,7 @@ export class CreateGenerationDto {
 
   @IsString()
   @MaxLength(160)
-  benchmarkId!: string;
+  testId!: string;
 
   @IsArray()
   @ArrayMinSize(1)

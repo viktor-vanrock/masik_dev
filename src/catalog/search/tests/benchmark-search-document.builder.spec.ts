@@ -17,7 +17,7 @@ describe('BenchmarkSearchDocumentBuilder', () => {
     evaluationLogic: null,
     recommendedMetricsDescription: null,
     requiredGigaChatQualityLevel: null,
-    validationStatus: 'published',
+    catalogEntry: null,
     deletedAt: null,
     updatedAt: new Date('2026-08-22T20:00:00.000Z'),
     benchmark: {
@@ -31,28 +31,25 @@ describe('BenchmarkSearchDocumentBuilder', () => {
     taskType: { name: 'Генерация', nameEn: 'Generation' },
     language: { name: 'Русский', nameEn: 'Russian' },
     difficulty: null,
-    skills: [{ skill: 'conversation' }],
-    abilityTags: [{ tag: 'multi-turn' }],
+    skills: ['conversation'],
+    abilityTags: ['multi-turn'],
     subGroups: [],
     abilityTaxons: [],
-    domains: [{ domain: { name: 'Диалоги', nameEn: 'Dialogues' } }],
+    domains: [{ name: 'Диалоги', nameEn: 'Dialogues' }],
     subdomains: [],
     modalities: [],
     capabilities: [],
-    subDatasets: [
+    datasetSubsamples: [
       {
         name: 'Support',
         nameEn: 'Support',
         description: 'Обращения в поддержку',
         split: 'test',
-        taskType: { name: 'Генерация', nameEn: 'Generation' },
-        domains: [],
-        subdomains: [],
       },
     ],
   };
 
-  it('builds one stable document with taxonomy and dataset summaries', () => {
+  it('builds one stable document with taxonomy and subsample summaries', () => {
     const builder = new BenchmarkSearchDocumentBuilder();
     const first = builder.build(source);
     const second = builder.build(source);
@@ -61,7 +58,7 @@ describe('BenchmarkSearchDocumentBuilder', () => {
     expect(first).toContain('Benchmark: Диалоги / Dialogues');
     expect(first).toContain('Language: Русский / Russian');
     expect(first).toContain('Skills: conversation');
-    expect(first).toContain('Datasets:');
+    expect(first).toContain('Dataset subsamples:');
     expect(first).toContain('Обращения в поддержку');
   });
 });

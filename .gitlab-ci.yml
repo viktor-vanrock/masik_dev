@@ -87,12 +87,15 @@ build:
   rules:
     - !reference [.rules, rules_main]
   script:
+    # npm ci skips postinstall; preserve the KafkaJS fix in the packaged dependencies.
+    # Prisma is generated separately on kube-stage above.
+    - node scripts/patch-kafkajs.cjs
     - npx nest build
-    - npm run catalog:check:prod
   artifacts:
     paths:
       - dist/
       - node_modules/
+      - src/generated/prisma/
 
 check_lint:
   stage: test

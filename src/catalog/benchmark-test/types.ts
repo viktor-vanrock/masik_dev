@@ -1,4 +1,3 @@
-import { Prisma } from '@/generated/prisma/client';
 import { DictionaryRefType } from '../settings/dictionary.types';
 
 export type ModelScoreType = {
@@ -35,17 +34,17 @@ export type BenchmarkLengthDistributionType = {
   max: number;
 };
 
-export type SubDatasetType = {
+export type DatasetSubsampleType = {
   id: string;
   name: string;
   nameEn: string;
   description?: string;
-  domains: DictionaryRefType[];
-  subdomains: DictionaryRefType[];
+  split?: string;
   sizeInSamples: number;
-  taskType: DictionaryRefType | null;
+  medianSampleSizeWords: number;
+  requestLengthDist: BenchmarkLengthDistributionType;
+  responseLengthDist: BenchmarkLengthDistributionType;
   examples?: BenchmarkExampleType[];
-  scores?: ModelScoreType[];
 };
 
 export type CodeBaseType = {
@@ -116,7 +115,7 @@ export type BenchmarkType = {
   requiredGigaChatQualityLevel?: string;
 
   scores: ModelScoreType[];
-  subDatasets: SubDatasetType[];
+  datasetSubsamples: DatasetSubsampleType[];
 
   gigaMetricAdapterName?: string;
   gigaMetricSetUrl?: string;
@@ -124,6 +123,16 @@ export type BenchmarkType = {
   gigaMetricsCodebaseUrl?: string;
 
   validationStatus?: string;
+  catalogEntry?: {
+    id: string;
+    status: string;
+    authorId: string | null;
+    sourceConversationId: string | null;
+    rejectionReason: string | null;
+    reviewedById: string | null;
+    submittedAt: string;
+    reviewedAt: string | null;
+  };
   isGenerated: boolean;
   jiraTicketId?: string;
   generatedAt?: string;
@@ -143,106 +152,3 @@ export type BenchmarkTestFilterOptionsType = {
   skills: string[];
   abilityTags: string[];
 };
-
-const dictRefSelect = {
-  id: true,
-  name: true,
-  nameEn: true,
-} as const;
-
-export const benchmarkTestFullInclude = {
-  benchmark: true,
-
-  macroGroup: { select: dictRefSelect },
-  taskType: { select: dictRefSelect },
-  language: { select: dictRefSelect },
-  difficulty: { select: dictRefSelect },
-
-  skills: {
-    orderBy: { sortOrder: 'asc' },
-  },
-  abilityTags: {
-    orderBy: { sortOrder: 'asc' },
-  },
-
-  subGroups: {
-    orderBy: { sortOrder: 'asc' },
-    include: { subGroup: { select: dictRefSelect } },
-  },
-  abilityTaxons: {
-    orderBy: { sortOrder: 'asc' },
-    include: { abilityTaxon: { select: dictRefSelect } },
-  },
-  domains: {
-    orderBy: { sortOrder: 'asc' },
-    include: { domain: { select: dictRefSelect } },
-  },
-  subdomains: {
-    orderBy: { sortOrder: 'asc' },
-    include: { subdomain: { select: dictRefSelect } },
-  },
-  modalities: {
-    orderBy: { sortOrder: 'asc' },
-    include: { modality: { select: dictRefSelect } },
-  },
-  capabilities: {
-    orderBy: { sortOrder: 'asc' },
-    include: { capability: { select: dictRefSelect } },
-  },
-
-  projectGroups: {
-    orderBy: { sortOrder: 'asc' },
-  },
-  featureLabels: {
-    orderBy: { sortOrder: 'asc' },
-  },
-  metrics: {
-    orderBy: { sortOrder: 'asc' },
-    include: {
-      metric: true,
-    },
-  },
-  metricResults: {
-    orderBy: { obtainedAt: 'desc' },
-    include: {
-      metric: {
-        include: {
-          priority: true,
-          direction: true,
-        },
-      },
-      model: true,
-    },
-  },
-  examples: {
-    where: { subsetId: null },
-    orderBy: { sortOrder: 'asc' },
-  },
-  references: {
-    orderBy: { sortOrder: 'asc' },
-  },
-  links: {
-    orderBy: { sortOrder: 'asc' },
-  },
-  subDatasets: {
-    orderBy: { sortOrder: 'asc' },
-    include: {
-      taskType: { select: dictRefSelect },
-      domains: {
-        orderBy: { sortOrder: 'asc' },
-        include: { domain: { select: dictRefSelect } },
-      },
-      subdomains: {
-        orderBy: { sortOrder: 'asc' },
-        include: { subdomain: { select: dictRefSelect } },
-      },
-      examples: {
-        orderBy: { sortOrder: 'asc' },
-      },
-    },
-  },
-} satisfies Prisma.BenchmarkTestInclude;
-
-export type BenchmarkTestWithRelations = Prisma.BenchmarkTestGetPayload<{
-  include: typeof benchmarkTestFullInclude;
-}>;

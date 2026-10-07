@@ -84,7 +84,7 @@ export class MetricsController {
   }
 
   @Post('results')
-  @ApiOperation({ summary: 'Create metric result for model/test/subset' })
+  @ApiOperation({ summary: 'Create metric result for model/Test' })
   @ApiCreatedResponse({ description: 'Metric result created' })
   createMetricResult(@Body() body: CreateMetricResultDto) {
     return this.metricsService.createMetricResult(body);

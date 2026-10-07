@@ -10,7 +10,6 @@ import {
 import { PaginationDto } from '@/common/dtos/paginationDto.dto';
 import { InfiniteDataResponseType } from '@/common/types/infiniteDataResponse.type';
 import {
-  MetricDefinition,
   MetricResult,
   Prisma,
 } from '@/generated/prisma/client';
@@ -18,6 +17,11 @@ import { CreateMetricDefinitionDto } from './dto/create-metric-definition.dto';
 import { CreateMetricResultDto } from './dto/create-metric-result.dto';
 import { CreateModelDto } from './dto/create-model.dto';
 import { UpdateMetricDefinitionDto } from './dto/update-metric-definition.dto';
+import {
+  MetricDefinitionContract,
+  presentMetricDefinition,
+  presentMetricResult,
+} from './metric-contract.presenter';
 import { IMetricsRepository } from './repositories/metrics.repository.interface';
 
 @Injectable()
@@ -35,7 +39,7 @@ export class MetricsService implements OnModuleInit {
 
   async createMetric(
     metricData: CreateMetricDefinitionDto
-  ): Promise<MetricDefinition> {
+  ): Promise<MetricDefinitionContract> {
     this.logger.debug(
       `Trying to create metric definition with name="${metricData.name}"`
     );
@@ -54,24 +58,40 @@ export class MetricsService implements OnModuleInit {
       );
     }
 
-    const metric = await this.metricsRepository.createMetric(metricData);
+    try {
+      const metric = await this.metricsRepository.createMetric(metricData);
 
-    this.logger.log(
-      `Metric definition created: id="${metric.id}", name="${metric.name}"`
-    );
+      this.logger.log(
+        `Metric definition created: id="${metric.id}", name="${metric.name}"`
+      );
 
-    return metric;
+      return presentMetricDefinition(metric);
+    } catch (error) {
+      if (
+        error instanceof Prisma.PrismaClientKnownRequestError &&
+        'P2002' === error.code
+      ) {
+        throw new ConflictException(
+          `Metric definition with name "${metricData.name}" already exists`
+        );
+      }
+      throw error;
+    }
   }
 
   async findAllMetrics(
     queryParams: PaginationDto
-  ): Promise<InfiniteDataResponseType<MetricDefinition>> {
+  ): Promise<InfiniteDataResponseType<MetricDefinitionContract>> {
     this.logger.debug('Fetching all metric definitions');
 
-    return this.metricsRepository.findAllMetrics(queryParams);
+    const response = await this.metricsRepository.findAllMetrics(queryParams);
+    return {
+      ...response,
+      data: response.data.map(presentMetricDefinition),
+    };
   }
 
-  async findMetricById(id: string): Promise<MetricDefinition> {
+  async findMetricById(id: string): Promise<MetricDefinitionContract> {
     this.logger.debug(`Finding metric definition by id="${id}"`);
 
     const metric = await this.metricsRepository.findMetricById(id);
@@ -84,13 +104,13 @@ export class MetricsService implements OnModuleInit {
       );
     }
 
-    return metric;
+    return presentMetricDefinition(metric);
   }
 
   async updateMetricById(
     id: string,
     updateData: UpdateMetricDefinitionDto
-  ): Promise<MetricDefinition> {
+  ): Promise<MetricDefinitionContract> {
     this.logger.debug(`Trying to update metric definition id="${id}"`);
 
     const currentMetric = await this.metricsRepository.findMetricById(id);
@@ -145,7 +165,7 @@ export class MetricsService implements OnModuleInit {
       );
 
       this.logger.log(`Metric definition updated successfully: id="${id}"`);
-      return updatedMetric;
+      return presentMetricDefinition(updatedMetric);
     } catch (error) {
       if (error instanceof Prisma.PrismaClientKnownRequestError) {
         if ('P2002' === error.code) {
@@ -172,13 +192,22 @@ export class MetricsService implements OnModuleInit {
   async deleteMetricById(id: string): Promise<void> {
     this.logger.debug(`Trying to delete metric definition id="${id}"`);
 
-    const metric = await this.metricsRepository.findMetricById(id);
+    const usage = await this.metricsRepository.findMetricUsageById(id);
 
-    if (!metric) {
+    if (!usage) {
       this.logger.warn(`Metric definition with id="${id}" was not found`);
 
       throw new NotFoundException(
         `Metric definition with id "${id}" was not found`
+      );
+    }
+
+    if (usage.testAssignments > 0 || usage.results > 0) {
+      this.logger.warn(
+        `Cannot delete metric definition id="${id}": testAssignments=${usage.testAssignments}, results=${usage.results}`
+      );
+      throw new ConflictException(
+        'Metric definition cannot be deleted while it is assigned to Tests or has historical results'
       );
     }
 
@@ -193,6 +222,14 @@ export class MetricsService implements OnModuleInit {
           );
           throw new NotFoundException(
             `Metric definition with id "${id}" was not found`
+          );
+        }
+        if ('P2003' === error.code) {
+          this.logger.warn(
+            `Race condition: metric id="${id}" became referenced between usage check and delete`
+          );
+          throw new ConflictException(
+            'Metric definition cannot be deleted while it is assigned to Tests or has historical results'
           );
         }
       }
@@ -217,6 +254,12 @@ export class MetricsService implements OnModuleInit {
   }
 
   async createMetricResult(data: CreateMetricResultDto) {
+    if ('human' === data.modelId.trim().toLocaleLowerCase()) {
+      throw new BadRequestException(
+        'Human baseline must be stored on Test, not as a synthetic Model result'
+      );
+    }
+
     const model = await this.metricsRepository.findModelById(data.modelId);
 
     if (!model) {
@@ -225,7 +268,9 @@ export class MetricsService implements OnModuleInit {
 
     await this.findMetricById(data.metricId);
 
-    return this.metricsRepository.createMetricResult(data);
+    return presentMetricResult(
+      await this.metricsRepository.createMetricResult(data)
+    );
   }
 
   async findMetricResultsByTestId(
@@ -236,10 +281,20 @@ export class MetricsService implements OnModuleInit {
       `Fetching metric results for benchmark test id="${testId}"`
     );
 
-    return await this.metricsRepository.findMetricResultsByTestId(
+    if (!(await this.metricsRepository.isPublishedTest(testId))) {
+      throw new NotFoundException(
+        `Published benchmark Test with id "${testId}" was not found`
+      );
+    }
+
+    const response = await this.metricsRepository.findMetricResultsByTestId(
       testId,
       queryParams
     );
+    return {
+      ...response,
+      data: response.data.map(presentMetricResult),
+    };
   }
 
   // ------------------------------------------------------------------

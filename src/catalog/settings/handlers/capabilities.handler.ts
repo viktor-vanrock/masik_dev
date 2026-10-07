@@ -7,23 +7,22 @@ import {
 import { InfiniteDataResponseType } from '@/common/types/infiniteDataResponse.type';
 import { Prisma } from '@/generated/prisma/client';
 import { PrismaService } from '@/prisma/prisma.service';
+import { CatalogTestUsageService } from '../catalog-test-usage.service';
 import { DictionaryItemType } from '../dictionary.types';
 import { CreateDictionaryItemDto } from '../dto/createDictionaryItem.dto';
 import { DictionaryListQueryDto } from '../dto/dictionaryListQuery.dto';
 import { UpdateDictionaryItemDto } from '../dto/updateDictionaryItem.dto';
-import {
-  ACTIVE_TEST_FILTER,
-  mapDictionaryRow,
-  validateDto,
-  withUniqueConflict,
-} from '../settings.utils';
+import { mapDictionaryRow, validateDto, withUniqueConflict } from '../settings.utils';
 import { IDictionaryHandler } from './dictionary-handler.interface';
 
 @Injectable()
 export class CapabilitiesHandler extends IDictionaryHandler {
   private readonly logger = new Logger(CapabilitiesHandler.name);
 
-  constructor(private readonly prisma: PrismaService) {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly testUsage: CatalogTestUsageService
+  ) {
     super();
   }
 
@@ -135,17 +134,10 @@ export class CapabilitiesHandler extends IDictionaryHandler {
   }
 
   async countUsage(id: string): Promise<number> {
-    return this.prisma.benchmarkTestCapability.count({
-      where: { capabilityId: id, test: ACTIVE_TEST_FILTER },
-    });
+    return this.testUsage.count('capabilityIds', id);
   }
 
   private async batchCountUsage(ids: string[]): Promise<Map<string, number>> {
-    const rows = await this.prisma.benchmarkTestCapability.groupBy({
-      by: ['capabilityId'],
-      where: { capabilityId: { in: ids }, test: ACTIVE_TEST_FILTER },
-      _count: { _all: true },
-    });
-    return new Map(rows.map((r) => [r.capabilityId, r._count._all]));
+    return this.testUsage.countMany('capabilityIds', ids);
   }
 }

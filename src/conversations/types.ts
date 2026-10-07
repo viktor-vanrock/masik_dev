@@ -1,5 +1,5 @@
 import { AgentMessageType } from '@/common/enums/agentMessageType.enum';
-import { Prisma } from '@/generated/prisma/client';
+import { Prisma, Recommendation } from '@/generated/prisma/client';
 import { HypothesisGenerationWithHypotheses } from '@/hypotheses/types';
 import { RecommendationResultNotification } from '@/recommendations/types';
 
@@ -58,6 +58,14 @@ export type AgentQuestionContent = {
   options?: AgentMessageOption[] | null;
 };
 
+export type AgentTextContent = { kind: 'text'; label: string };
+
+export type AgentRecommendationsContent = {
+  kind: 'recommendations';
+  label: string;
+  benchmarks: { testId: string; explanation?: string }[];
+};
+
 export type AgentResultContent = {
   kind: 'result';
   label: string;
@@ -65,7 +73,7 @@ export type AgentResultContent = {
    * Заполняется только если Interviewer действительно создал сущность в
    * Catalogue. Для текстового ТЗ/черновика фиктивный ID не нужен.
    */
-  benchmarkId?: string;
+  testId?: string;
   status: 'finished' | 'done' | 'generating';
   generationJobId?: string;
 };
@@ -73,24 +81,28 @@ export type AgentResultContent = {
 export type AgentHypothesesContent = {
   kind: 'hypotheses';
   hypotheses: string[];
-  benchmarkId: string;
+  testId: string;
 };
 
-export type AgentMessagePayload =
+export type AgentMessagePayload = (
+  | { type: AgentMessageType.Message; isFinal: false; content: AgentTextContent }
+  | { type: AgentMessageType.Recommendations; isFinal: false; content: AgentRecommendationsContent }
   | { type: AgentMessageType.Question; isFinal: boolean; content: AgentQuestionContent }
   | { type: AgentMessageType.Result; isFinal: boolean; content: AgentResultContent }
   | { type: AgentMessageType.Hypotheses; isFinal: boolean; content: AgentHypothesesContent }
-  | { type: AgentMessageType.Error; isFinal: true; content: { message: string } };
+  | { type: AgentMessageType.Error; isFinal: true; content: { message: string } }
+) & { eventId?: string };
 
 export type UserMessageContent =
   | { kind: 'text'; label: string }
   | { kind: 'option'; id: string; label: string }
-  | { kind: 'recommendation_selected'; benchmarkId: string }
-  | { kind: 'recommendation_rejected'; benchmarkId: string };
+  | { kind: 'recommendation_selected'; testId: string }
+  | { kind: 'recommendation_rejected'; testId: string };
 
-export type HistoryEntry =
-  | { role: 'agent'; content: AgentQuestionContent | AgentResultContent }
-  | { role: 'user'; content: UserMessageContent };
+export type HistoryEntry = (
+  | { role: 'agent'; content: AgentQuestionContent | AgentResultContent | AgentTextContent | AgentRecommendationsContent }
+  | { role: 'user'; content: UserMessageContent }
+) & { id?: string };
 
 export type AgentInitPayload = {
   type: 'init';
@@ -109,13 +121,17 @@ export type AgentOutgoingPayload =
   | AgentClientMessagePayload;
 
 /** Сообщения агента, сохранённые в БД — id гарантирован. */
-export type AgentSavedMessage =
+export type AgentSavedMessage = (
+  | { type: AgentMessageType.Message; isFinal: false; content: AgentTextContent; id: string }
+  | { type: AgentMessageType.Recommendations; isFinal: false; content: AgentRecommendationsContent; id: string;
+    conversationId: string; recommendations: readonly Recommendation[] }
   | { type: AgentMessageType.Question; isFinal: boolean; content: AgentQuestionContent; id: string }
   | { type: AgentMessageType.Result; isFinal: boolean; content: AgentResultContent; id: string }
-  | { type: AgentMessageType.Hypotheses; isFinal: boolean; content: AgentHypothesesContent; id: string };
+  | { type: AgentMessageType.Hypotheses; isFinal: boolean; content: AgentHypothesesContent; id: string }
+) & { conversationId?: string };
 
 /** Ошибка обработки — не сохраняется в БД, id отсутствует. */
-export type AgentErrorMessage = { type: AgentMessageType.Error; isFinal: true; content: { message: string } };
+export type AgentErrorMessage = { type: AgentMessageType.Error; isFinal: true; content: { message: string }; conversationId?: string };
 
 /** Всё что приходит на фронт через agent_message событие. */
 export type AgentMessageWithId = AgentSavedMessage | AgentErrorMessage;
@@ -156,7 +172,7 @@ export type RequestRecommendationsParams = {
 export type StartBenchmarkCreationParams = {
   userId: string;
   conversationId: string;
-  rejectedBenchmarkId?: string;
+  rejectedTestId?: string;
   onAgent: AgentMessageHandler;
   onHypotheses?: HypothesesGeneratedHandler;
 };

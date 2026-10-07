@@ -10,13 +10,16 @@ export class ProducerService implements OnModuleInit, OnApplicationShutdown {
   private connected = false;
   private shuttingDown = false;
   private connectionPromise: Promise<void> | undefined;
+  private readonly enabled: boolean;
 
   constructor(configService: ConfigService) {
     const config = configService.getOrThrow<KafkaEnvType>('kafka');
+    this.enabled = config.enabled;
 
     const kafka = new Kafka({
       clientId: `${config.clientId}-producer`,
       brokers: config.brokers,
+      ssl: config.ssl,
       connectionTimeout: config.connectionTimeoutMs,
       requestTimeout: config.requestTimeoutMs,
     });
@@ -28,6 +31,8 @@ export class ProducerService implements OnModuleInit, OnApplicationShutdown {
   }
 
   onModuleInit(): void {
+    if (!this.enabled) return;
+
     /**
      * Kafka не является хранилищем бизнес-команды: сначала команда лежит
      * в PostgreSQL Outbox. Поэтому недоступная Kafka не должна ронять API.
@@ -54,6 +59,10 @@ export class ProducerService implements OnModuleInit, OnApplicationShutdown {
   }
 
   async produce(record: ProducerRecord) {
+    if (!this.enabled) {
+      throw new Error('Kafka producer is disabled');
+    }
+
     await this.ensureConnected();
 
     return this.producer.send(record);

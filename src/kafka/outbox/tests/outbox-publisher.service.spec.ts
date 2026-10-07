@@ -1,3 +1,4 @@
+import { ConfigService } from '@nestjs/config';
 import { OutboxMessage } from '@/generated/prisma/client';
 import { ProducerService } from '@/kafka/producer.service';
 import { OutboxPublisherService } from '../outbox-publisher.service';
@@ -28,6 +29,7 @@ describe('OutboxPublisherService', () => {
     eventType: 'catalogue.recommendation.rerank.requested',
     aggregateType: 'recommendation-request',
     aggregateId: '22222222-2222-4222-8222-222222222222',
+    deduplicationKey: null,
     payload: {
       eventId: '11111111-1111-4111-8111-111111111111',
       eventType: 'catalogue.recommendation.rerank.requested',
@@ -36,6 +38,8 @@ describe('OutboxPublisherService', () => {
     attempts: 0,
     availableAt: now,
     publishedAt: null,
+    claimedAt: now,
+    claimToken: '33333333-3333-4333-8333-333333333333',
     lastError: null,
     createdAt: now,
     updatedAt: now,
@@ -53,7 +57,13 @@ describe('OutboxPublisherService', () => {
     markPublished.mockResolvedValue(true);
     markFailed.mockResolvedValue(true);
 
-    service = new OutboxPublisherService(repository, producer);
+    service = new OutboxPublisherService(
+      repository,
+      producer,
+      {
+        getOrThrow: jest.fn().mockReturnValue({ enabled: true }),
+      } as unknown as ConfigService
+    );
   });
 
   afterEach(async () => {
@@ -90,10 +100,28 @@ describe('OutboxPublisherService', () => {
     // Событие помечается опубликованным только после produce().
     expect(markPublished).toHaveBeenCalledWith({
       id: message.id,
+      claimToken: message.claimToken,
       publishedAt: now,
     });
 
     expect(markFailed).not.toHaveBeenCalled();
+  });
+
+  it('does not poll Outbox when Kafka is disabled', async () => {
+    const disabled = new OutboxPublisherService(
+      repository,
+      producer,
+      {
+        getOrThrow: jest.fn().mockReturnValue({ enabled: false }),
+      } as unknown as ConfigService
+    );
+
+    disabled.onApplicationBootstrap();
+    await jest.advanceTimersByTimeAsync(10_000);
+
+    expect(findPending).not.toHaveBeenCalled();
+    expect(produce).not.toHaveBeenCalled();
+    await disabled.beforeApplicationShutdown();
   });
 
   it('schedules retry when Kafka publishing fails', async () => {
@@ -108,11 +136,67 @@ describe('OutboxPublisherService', () => {
 
     expect(markFailed).toHaveBeenCalledWith({
       id: message.id,
+      claimToken: message.claimToken,
 
       // Для первой ошибки backoff равен одной секунде.
       availableAt: new Date(now.getTime() + 1_000),
 
       lastError: 'Kafka unavailable',
     });
+  });
+
+  it('caps exponential backoff and stored error size', async () => {
+    const exhausted = {
+      ...message,
+      attempts: 100,
+    };
+    findPending.mockResolvedValueOnce([exhausted]);
+    produce.mockRejectedValueOnce(new Error('x'.repeat(3_000)));
+
+    service.onApplicationBootstrap();
+    await jest.advanceTimersByTimeAsync(0);
+
+    expect(markFailed).toHaveBeenCalledWith({
+      id: message.id,
+      claimToken: message.claimToken,
+      availableAt: new Date(now.getTime() + 60_000),
+      lastError: 'x'.repeat(2_000),
+    });
+  });
+
+  it('does not convert a concurrently published row back to failed', async () => {
+    findPending.mockResolvedValueOnce([message]);
+    produce.mockRejectedValueOnce('Kafka unavailable');
+    markFailed.mockResolvedValueOnce(false);
+
+    service.onApplicationBootstrap();
+    await jest.advanceTimersByTimeAsync(0);
+
+    expect(markFailed).toHaveBeenCalledTimes(1);
+    expect(markPublished).not.toHaveBeenCalled();
+  });
+
+  it('does not fail when another publisher already marked the row', async () => {
+    findPending.mockResolvedValueOnce([message]);
+    produce.mockResolvedValueOnce([]);
+    markPublished.mockResolvedValueOnce(false);
+
+    service.onApplicationBootstrap();
+    await jest.advanceTimersByTimeAsync(0);
+
+    expect(markPublished).toHaveBeenCalledTimes(1);
+    expect(markFailed).not.toHaveBeenCalled();
+  });
+
+  it('keeps polling after a batch-level database failure', async () => {
+    findPending
+      .mockRejectedValueOnce(new Error('database unavailable'))
+      .mockResolvedValueOnce([]);
+
+    service.onApplicationBootstrap();
+    await jest.advanceTimersByTimeAsync(0);
+    await jest.advanceTimersByTimeAsync(1_000);
+
+    expect(findPending).toHaveBeenCalledTimes(2);
   });
 });

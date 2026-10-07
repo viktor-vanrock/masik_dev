@@ -44,7 +44,9 @@ const main = async (): Promise<void> => {
               description:
                 'Медицинские вопросы, диагностика и анализ снимков',
               taskDescription: 'Отвечать на медицинские вопросы',
-              validationStatus: BenchmarkValidationStatus.published,
+              catalogEntry: {
+                create: { status: BenchmarkValidationStatus.published },
+              },
             },
             {
               id: CODE_TEST_ID,
@@ -52,7 +54,9 @@ const main = async (): Promise<void> => {
               nameEn: 'Code generation',
               description: 'Написание и исправление программного кода',
               taskDescription: 'Сгенерировать код программы',
-              validationStatus: BenchmarkValidationStatus.published,
+              catalogEntry: {
+                create: { status: BenchmarkValidationStatus.published },
+              },
             },
           ],
         },
@@ -92,9 +96,9 @@ const main = async (): Promise<void> => {
     const selected = await db.recommendation.findFirst({
       where: { conversationId: CONVERSATION_ID },
     });
-    if (!selected || MEDICAL_TEST_ID !== selected.benchmarkId) {
+    if (!selected || MEDICAL_TEST_ID !== selected.testId) {
       throw new Error(
-        `Expected ${MEDICAL_TEST_ID}, got ${selected?.benchmarkId ?? 'nothing'}`
+        `Expected ${MEDICAL_TEST_ID}, got ${selected?.testId ?? 'nothing'}`
       );
     }
 
@@ -102,11 +106,12 @@ const main = async (): Promise<void> => {
       requestId: completed.id,
       status: completed.status,
       retrievalVersion: completed.retrievalVersion,
+      rerankerVersion: completed.rerankerVersion,
       candidates: completed.candidatePayload,
       result: completed.resultPayload,
       recommendationId: selected.id,
     }, null, 2));
-    log('6/6 SUCCESS: embedder -> pgvector + full-text -> RRF завершён без Kafka');
+    log('6/6 SUCCESS: embedder -> pgvector -> reranker завершён без Kafka');
   } finally {
     if (prisma) await cleanup(prisma).catch(() => undefined);
     await app?.close().catch(() => undefined);

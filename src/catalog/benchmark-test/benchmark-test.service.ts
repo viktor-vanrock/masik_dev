@@ -1,159 +1,141 @@
-import { ConflictException, Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { Injectable, NotFoundException } from '@nestjs/common';
+import { BenchmarkCommandReceiptDto } from '@/benchmark-service/integration/benchmark-command-receipt.dto';
+import { BenchmarkRemoteWriteService } from '@/benchmark-service/integration/benchmark-remote-write.service';
 import { InfiniteDataResponseType } from '@/common/types/infiniteDataResponse.type';
-import { Prisma } from '@/generated/prisma/client';
-import { BenchmarkSearchService } from '../search/benchmark-search.service';
-import { BenchmarkTestMapper } from './benchmark-test.mapper';
+import { BenchmarkValidationStatus } from '@/generated/prisma/client';
+import { CatalogEntryCreateContext } from '../catalog-entry/catalog-entry-create-context';
+import { CatalogTestProjectionQueryService } from '../projection/catalog-test-projection-query.service';
+import { SettingsAggregateService } from '../settings/settings-aggregate.service';
+import { BenchmarkTestReadScope } from './benchmark-test-read-scope';
 import { BenchmarkTestQueryDto } from './dto/benchmarkTestQuery.dto';
-import { CreateBenchmarkTestDto, CreateSubDatasetDto } from './dto/createBenchmarkTest.dto';
+import { CreateBenchmarkTestDto } from './dto/createBenchmarkTest.dto';
 import { UpdateBenchmarkTestDto } from './dto/updateBenchmarkTest.dto';
-import { IBenchmarkTestRepository } from './repository/benchmark-test.repository.interface';
 import { BenchmarkTestFilterOptionsType, BenchmarkType } from './types';
 
 @Injectable()
 export class BenchmarkTestService {
-  private readonly logger = new Logger(BenchmarkTestService.name);
-
   constructor(
-    @Inject(IBenchmarkTestRepository)
-    private readonly benchmarkTestRepository: IBenchmarkTestRepository,
-    private readonly benchmarkTestMapper: BenchmarkTestMapper,
-    private readonly benchmarkSearchService: BenchmarkSearchService
+    private readonly projectionQuery: CatalogTestProjectionQueryService,
+    private readonly remoteWrites: BenchmarkRemoteWriteService,
+    private readonly settingsAggregate: SettingsAggregateService
   ) {}
 
-  async findAllBenchmark(
+  findAllBenchmark(
     query: BenchmarkTestQueryDto
   ): Promise<InfiniteDataResponseType<BenchmarkType>> {
-    this.logger.debug('Finding all benchmarks');
-
-    const result = await this.benchmarkTestRepository.findAllBenchmark(query);
-
-    return {
-      data: this.benchmarkTestMapper.toDtoList(result.data),
-      total: result.total,
-    };
+    return this.projectionQuery.findAll(query, BenchmarkTestReadScope.Public);
   }
 
-  async findBenchmarkById(id: string): Promise<BenchmarkType> {
-    this.logger.debug(`Finding benchmark by id="${id}"`);
-
-    const benchmark = await this.benchmarkTestRepository.findBenchmarkById(id);
-
-    if (!benchmark) {
-      this.logger.warn(`Benchmark with id="${id}" was not found`);
-      throw new NotFoundException(`Benchmark with id "${id}" was not found`);
-    }
-
-    return this.benchmarkTestMapper.toDto(benchmark);
+  findAllForManagement(
+    query: BenchmarkTestQueryDto
+  ): Promise<InfiniteDataResponseType<BenchmarkType>> {
+    return this.projectionQuery.findAll(query, BenchmarkTestReadScope.Management);
   }
 
-  async createBenchmark(dto: CreateBenchmarkTestDto): Promise<BenchmarkType> {
-    this.logger.debug('Creating benchmark');
-
-    const deleted = await this.benchmarkTestRepository.findDeletedByIdentity(
-      dto.suiteId,
-      dto.name,
-      dto.nameEn
+  findPublishedBenchmarkById(id: string): Promise<BenchmarkType> {
+    return this.findProjectionById(
+      id,
+      BenchmarkTestReadScope.Public
     );
-    if (deleted) {
-      this.logger.warn(`Soft-deleted benchmark test found on create: id="${deleted.id}"`);
-      throw new ConflictException({
-        statusCode: 409,
-        error: 'Conflict',
-        code: 'SOFT_DELETED_ENTITY_EXISTS',
-        message: 'BenchmarkTest with this name was previously deleted and can be restored',
-        deletedId: deleted.id,
-      });
-    }
-
-    try {
-      const normalized = this.normalizeCreate(dto);
-      const benchmark = await this.benchmarkTestRepository.createBenchmark(normalized);
-      await this.syncSearchDocument(benchmark.id);
-      this.logger.log(`Benchmark created successfully: id="${benchmark.id}"`);
-      return this.benchmarkTestMapper.toDto(benchmark);
-    } catch (err) {
-      if (err instanceof Prisma.PrismaClientKnownRequestError && 'P2002' === err.code) {
-        throw new ConflictException(
-          'BenchmarkTest with this name or nameEn already exists in this benchmark suite'
-        );
-      }
-      throw err;
-    }
   }
 
-  async updateBenchmarkById(id: string, dto: UpdateBenchmarkTestDto): Promise<BenchmarkType> {
-    this.logger.debug(`Updating benchmark id="${id}"`);
-
-    const existingBenchmark = await this.benchmarkTestRepository.findBenchmarkById(id);
-
-    if (!existingBenchmark) {
-      this.logger.warn(`Benchmark with id="${id}" was not found`);
-      throw new NotFoundException(`Benchmark with id "${id}" was not found`);
-    }
-
-    try {
-      const normalized = this.normalizeUpdate(dto);
-      const benchmark = await this.benchmarkTestRepository.updateBenchmarkById(id, normalized);
-      await this.syncSearchDocument(benchmark.id);
-      this.logger.log(`Benchmark updated successfully: id="${benchmark.id}"`);
-      return this.benchmarkTestMapper.toDto(benchmark);
-    } catch (err) {
-      if (err instanceof Prisma.PrismaClientKnownRequestError && 'P2002' === err.code) {
-        throw new ConflictException(
-          'BenchmarkTest with this name or nameEn already exists in this benchmark suite'
-        );
-      }
-      throw err;
-    }
+  findBenchmarkById(id: string): Promise<BenchmarkType> {
+    return this.findProjectionById(
+      id,
+      BenchmarkTestReadScope.Management
+    );
   }
 
-  async restoreBenchmarkById(id: string): Promise<BenchmarkType> {
-    this.logger.debug(`Restoring benchmark test id="${id}"`);
-
-    const existing = await this.benchmarkTestRepository.findByIdIncludingDeleted(id);
-
-    if (!existing) {
-      this.logger.warn(`Benchmark test with id="${id}" was not found`);
-      throw new NotFoundException(`Benchmark with id "${id}" was not found`);
-    }
-
-    if (!existing.deletedAt) {
-      this.logger.debug(`Benchmark test id="${id}" is already active`);
-      return this.benchmarkTestMapper.toDto(existing);
-    }
-
-    const restored = await this.benchmarkTestRepository.restoreBenchmarkById(id);
-    await this.syncSearchDocument(restored.id);
-    this.logger.log(`Benchmark test restored successfully: id="${id}"`);
-    return this.benchmarkTestMapper.toDto(restored);
+  createBenchmark(
+    dto: CreateBenchmarkTestDto,
+    catalogEntry?: CatalogEntryCreateContext
+  ): Promise<BenchmarkType | BenchmarkCommandReceiptDto> {
+    const normalized = this.normalizeCreate(dto);
+    return this.remoteWrites.createTest(normalized, catalogEntry);
   }
 
-  async softDeleteBenchmarkById(id: string): Promise<void> {
-    this.logger.debug(`Deleting benchmark id="${id}"`);
+  createSubmission(
+    dto: CreateBenchmarkTestDto,
+    authorId: string,
+    sourceConversationId?: string
+  ): Promise<BenchmarkType | BenchmarkCommandReceiptDto> {
+    return this.createBenchmark(dto, {
+      status: BenchmarkValidationStatus.validation,
+      authorId,
+      sourceConversationId,
+    });
+  }
 
-    const existingBenchmark = await this.benchmarkTestRepository.findBenchmarkById(id);
+  updateBenchmarkById(
+    id: string,
+    dto: UpdateBenchmarkTestDto
+  ): Promise<BenchmarkType | BenchmarkCommandReceiptDto> {
+    const normalized = this.normalizeUpdate(dto);
+    return this.remoteWrites.updateTest(id, normalized);
+  }
 
-    if (!existingBenchmark) {
-      this.logger.warn(`Benchmark with id="${id}" was not found`);
-      throw new NotFoundException(`Benchmark with id "${id}" was not found`);
-    }
+  restoreBenchmarkById(
+    id: string
+  ): Promise<BenchmarkType | BenchmarkCommandReceiptDto> {
+    return this.remoteWrites.restoreTest(id);
+  }
 
-    await this.benchmarkTestRepository.softDeleteBenchmarkById(id);
-    await this.benchmarkSearchService.removeBenchmark(id);
-
-    this.logger.log(`Benchmark deleted successfully: id="${id}"`);
+  softDeleteBenchmarkById(
+    id: string
+  ): Promise<void | BenchmarkCommandReceiptDto> {
+    return this.remoteWrites.deleteTest(id);
   }
 
   async getFilterOptions(): Promise<BenchmarkTestFilterOptionsType> {
-    this.logger.debug('Getting catalog filter options');
-    return this.benchmarkTestRepository.getFilterOptions();
+    const [settings, strings] = await Promise.all([
+      this.settingsAggregate.getAll(),
+      this.projectionQuery.getPublishedStringFilterOptions(),
+    ]);
+    return {
+      macroGroups: settings.taxonomy.macroGroups,
+      subGroups: settings.taxonomy.subGroups.map(
+        ({ id, name, nameEn, macroGroupId }) => ({
+          id,
+          name,
+          nameEn,
+          macroGroupId: macroGroupId!,
+        })
+      ),
+      abilityTaxons: settings.taxonomy.abilityTaxons,
+      taskTypes: settings.parameters.taskTypes,
+      modalities: settings.parameters.modalities,
+      languages: settings.parameters.languages,
+      difficulties: settings.parameters.difficulties,
+      capabilities: settings.parameters.capabilities,
+      domains: settings.domains.domains,
+      subdomains: settings.domains.subdomains.map(
+        ({ id, name, nameEn, domainId }) => ({
+          id,
+          name,
+          nameEn,
+          domainId: domainId!,
+        })
+      ),
+      ...strings,
+    };
+  }
+
+  private async findProjectionById(
+    id: string,
+    scope: BenchmarkTestReadScope
+  ): Promise<BenchmarkType> {
+    const test = await this.projectionQuery.findById(id, scope);
+    if (!test) {
+      throw new NotFoundException(`Benchmark with id "${id}" was not found`);
+    }
+    return test;
   }
 
   private normalizeCreate(dto: CreateBenchmarkTestDto): CreateBenchmarkTestDto {
     return {
       ...dto,
       ...this.dedupTopLevelIds(dto),
-      subDatasets: dto.subDatasets?.map((s) => this.dedupSubsetIds(s)),
+      datasetSubsamples: dto.datasetSubsamples,
     };
   }
 
@@ -161,7 +143,7 @@ export class BenchmarkTestService {
     return {
       ...dto,
       ...this.dedupTopLevelIds(dto),
-      subDatasets: dto.subDatasets?.map((s) => this.dedupSubsetIds(s)),
+      datasetSubsamples: dto.datasetSubsamples,
     };
   }
 
@@ -169,6 +151,13 @@ export class BenchmarkTestService {
     dto: CreateBenchmarkTestDto | UpdateBenchmarkTestDto
   ): Partial<CreateBenchmarkTestDto> {
     return {
+      skills: this.unique(dto.skills),
+      abilityTags: this.unique(dto.abilityTags),
+      metrics: this.unique(
+        dto.metrics
+          ?.map((metric) => metric.trim())
+          .filter((metric) => 0 < metric.length)
+      ),
       subGroupIds: this.unique(dto.subGroupIds),
       abilityTaxonIds: this.unique(dto.abilityTaxonIds),
       domainIds: this.unique(dto.domainIds),
@@ -178,28 +167,8 @@ export class BenchmarkTestService {
     };
   }
 
-  private dedupSubsetIds(subset: CreateSubDatasetDto): CreateSubDatasetDto {
-    return {
-      ...subset,
-      domainIds: this.unique(subset.domainIds),
-      subdomainIds: this.unique(subset.subdomainIds),
-    };
-  }
-
   private unique(ids: string[] | undefined): string[] | undefined {
-    if (ids === undefined) return undefined;
-    return [...new Set(ids)];
+    return ids === undefined ? undefined : [...new Set(ids)];
   }
 
-  private async syncSearchDocument(id: string): Promise<void> {
-    try {
-      await this.benchmarkSearchService.indexBenchmark(id);
-    } catch (error: unknown) {
-      const message = error instanceof Error ? error.message : String(error);
-      this.logger.error(
-        'Benchmark was saved, but its search document could not be indexed: ' +
-        `id="${id}", error="${message}"`
-      );
-    }
-  }
 }

@@ -13,10 +13,6 @@ import {
   KafkaProcessingFailureResult,
   RecordKafkaProcessingFailureParams,
 } from './dead-letter.repository.interface';
-import { KAFKA_TOPICS } from './kafka.constants';
-
-const DEAD_LETTER_EVENT_TYPE =
-  'catalogue.recommendation.rerank.result.dead-lettered';
 const MAX_STORED_ERROR_LENGTH = 2_000;
 
 @Injectable()
@@ -99,7 +95,7 @@ implements IKafkaDeadLetterRepository
       const deadLetterEventId = randomUUID();
       const payload = {
         eventId: deadLetterEventId,
-        eventType: DEAD_LETTER_EVENT_TYPE,
+        eventType: params.deadLetter.eventType,
         eventVersion: 2,
         occurredAt: now.toISOString(),
         data: {
@@ -150,10 +146,10 @@ implements IKafkaDeadLetterRepository
       await transaction.outboxMessage.create({
         data: {
           id: deadLetterEventId,
-          topic: KAFKA_TOPICS.recommendationResultsDeadLetter,
+          topic: params.deadLetter.topic,
           // UUID гарантированно помещается в message_key VARCHAR(255).
           messageKey: params.message.key ?? deadLetterEventId,
-          eventType: DEAD_LETTER_EVENT_TYPE,
+          eventType: params.deadLetter.eventType,
           aggregateType: 'kafka-message',
           aggregateId: deadLetterEventId,
           payload,

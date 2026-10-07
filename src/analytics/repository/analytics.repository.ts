@@ -12,11 +12,15 @@ import {
   BenchmarkTestViewsStatType,
   BenchmarkViewsStatType,
 } from '../types';
+import { AnalyticsBenchmarkReferenceService } from './analytics-benchmark-reference.service';
 import { IAnalyticsRepository } from './analytics.repository.interface';
 
 @Injectable()
 export class AnalyticsRepository implements IAnalyticsRepository {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly benchmarkReferences: AnalyticsBenchmarkReferenceService
+  ) {}
 
   async createEvent(
     data: AnalyticsCreateEventType
@@ -46,10 +50,7 @@ export class AnalyticsRepository implements IAnalyticsRepository {
   async findActiveBenchmark(
     id: string
   ): Promise<Nullable<{ id: string; name: string; nameEn: string }>> {
-    return this.prisma.benchmark.findFirst({
-      where: { id, deletedAt: null },
-      select: { id: true, name: true, nameEn: true },
-    });
+    return this.benchmarkReferences.findActiveBenchmark(id);
   }
 
   async findActiveBenchmarkTest(
@@ -62,10 +63,7 @@ export class AnalyticsRepository implements IAnalyticsRepository {
       nameEn: string;
     }>
   > {
-    return this.prisma.benchmarkTest.findFirst({
-      where: { id, deletedAt: null },
-      select: { id: true, benchmarkId: true, name: true, nameEn: true },
-    });
+    return this.benchmarkReferences.findActiveBenchmarkTest(id);
   }
 
   async countEvents(period: AnalyticsPeriodType): Promise<number> {
@@ -141,10 +139,9 @@ export class AnalyticsRepository implements IAnalyticsRepository {
       .map((row) => row.benchmarkId)
       .filter((id): id is string => Boolean(id));
 
-    const benchmarks = await this.prisma.benchmark.findMany({
-      where: { id: { in: benchmarkIds } },
-      select: { id: true, name: true, nameEn: true },
-    });
+    const benchmarks = await this.benchmarkReferences.findBenchmarkLabels(
+      benchmarkIds
+    );
 
     const benchmarkById = new Map(
       benchmarks.map((benchmark) => [benchmark.id, benchmark])
@@ -184,21 +181,9 @@ export class AnalyticsRepository implements IAnalyticsRepository {
       .map((row) => row.benchmarkTestId)
       .filter((id): id is string => Boolean(id));
 
-    const tests = await this.prisma.benchmarkTest.findMany({
-      where: { id: { in: testIds } },
-      select: {
-        id: true,
-        benchmarkId: true,
-        name: true,
-        nameEn: true,
-        benchmark: {
-          select: {
-            name: true,
-            nameEn: true,
-          },
-        },
-      },
-    });
+    const tests = await this.benchmarkReferences.findTestsWithBenchmarks(
+      testIds
+    );
 
     const testById = new Map(tests.map((test) => [test.id, test]));
 
@@ -226,7 +211,7 @@ export class AnalyticsRepository implements IAnalyticsRepository {
     const where = this.buildEventListWhere(query, period);
     const skip = (query.page - 1) * query.limit;
 
-    const [data, total] = await this.prisma.$transaction([
+    const [events, total] = await this.prisma.$transaction([
       this.prisma.analyticsEvent.findMany({
         where,
         select: {
@@ -241,17 +226,6 @@ export class AnalyticsRepository implements IAnalyticsRepository {
           metadata: true,
           eventDate: true,
           createdAt: true,
-          benchmark: {
-            select: { id: true, name: true, nameEn: true },
-          },
-          benchmarkTest: {
-            select: {
-              id: true,
-              name: true,
-              nameEn: true,
-              benchmarkId: true,
-            },
-          },
         },
         orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         skip,
@@ -259,6 +233,28 @@ export class AnalyticsRepository implements IAnalyticsRepository {
       }),
       this.prisma.analyticsEvent.count({ where }),
     ]);
+
+    const benchmarkIds = events
+      .map((event) => event.benchmarkId)
+      .filter((id): id is string => Boolean(id));
+    const testIds = events
+      .map((event) => event.benchmarkTestId)
+      .filter((id): id is string => Boolean(id));
+    const [benchmarks, tests] = await Promise.all([
+      this.benchmarkReferences.findBenchmarkLabels(benchmarkIds),
+      this.benchmarkReferences.findTestLabels(testIds),
+    ]);
+    const benchmarkById = new Map(benchmarks.map((item) => [item.id, item]));
+    const testById = new Map(tests.map((item) => [item.id, item]));
+    const data = events.map((event) => ({
+      ...event,
+      benchmark: event.benchmarkId
+        ? (benchmarkById.get(event.benchmarkId) ?? null)
+        : null,
+      benchmarkTest: event.benchmarkTestId
+        ? (testById.get(event.benchmarkTestId) ?? null)
+        : null,
+    }));
 
     return { data, total };
   }

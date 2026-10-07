@@ -9,17 +9,6 @@ enum BenchmarkValidationStatus {
   rejected
 }
 
-enum BenchmarkLinkType {
-  obs
-  gitverse
-  github
-  docs
-  dataset
-  score_racoon
-  giga_metrics
-  other
-}
-
 // ── Dictionary tables (admin-editable taxonomy) ─────────────────────────────
 //
 // Naming: model prefix `Dict`, table prefix `taxonomy_`.
@@ -42,8 +31,7 @@ model DictMacroGroup {
   updatedAt DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
   deletedAt DateTime? @map("deleted_at") @db.Timestamptz(6)
 
-  subGroups      DictSubGroup[]
-  benchmarkTests BenchmarkTest[]
+  subGroups DictSubGroup[]
 
   @@unique([name])
   @@unique([nameEn])
@@ -64,8 +52,7 @@ model DictSubGroup {
   updatedAt DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
   deletedAt DateTime? @map("deleted_at") @db.Timestamptz(6)
 
-  macroGroup     DictMacroGroup          @relation(fields: [macroGroupId], references: [id], onDelete: Restrict)
-  benchmarkTests BenchmarkTestSubGroup[]
+  macroGroup DictMacroGroup @relation(fields: [macroGroupId], references: [id], onDelete: Restrict)
 
   @@unique([macroGroupId, name])
   @@unique([macroGroupId, nameEn])
@@ -85,8 +72,6 @@ model DictAbilityTaxon {
   updatedAt DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
   deletedAt DateTime? @map("deleted_at") @db.Timestamptz(6)
 
-  benchmarkTests BenchmarkTestAbilityTaxon[]
-
   @@unique([name])
   @@unique([nameEn])
   @@index([deletedAt])
@@ -103,9 +88,6 @@ model DictTaskType {
   createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
   deletedAt DateTime? @map("deleted_at") @db.Timestamptz(6)
-
-  benchmarkTests BenchmarkTest[]
-  datasetSubsets DatasetSubset[]
 
   @@unique([name])
   @@unique([nameEn])
@@ -124,8 +106,6 @@ model DictModality {
   updatedAt DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
   deletedAt DateTime? @map("deleted_at") @db.Timestamptz(6)
 
-  benchmarkTests BenchmarkTestModality[]
-
   @@unique([name])
   @@unique([nameEn])
   @@index([deletedAt])
@@ -142,8 +122,6 @@ model DictLanguage {
   createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
   deletedAt DateTime? @map("deleted_at") @db.Timestamptz(6)
-
-  benchmarkTests BenchmarkTest[]
 
   @@unique([name])
   @@unique([nameEn])
@@ -162,8 +140,6 @@ model DictDifficulty {
   updatedAt DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
   deletedAt DateTime? @map("deleted_at") @db.Timestamptz(6)
 
-  benchmarkTests BenchmarkTest[]
-
   @@unique([name])
   @@unique([nameEn])
   @@index([deletedAt])
@@ -180,8 +156,6 @@ model DictCapability {
   createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
   deletedAt DateTime? @map("deleted_at") @db.Timestamptz(6)
-
-  benchmarkTests BenchmarkTestCapability[]
 
   @@unique([name])
   @@unique([nameEn])
@@ -200,9 +174,7 @@ model DictDomain {
   updatedAt DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
   deletedAt DateTime? @map("deleted_at") @db.Timestamptz(6)
 
-  subdomains     DictSubdomain[]
-  benchmarkTests BenchmarkTestDomain[]
-  datasetSubsets DatasetSubsetDomain[]
+  subdomains DictSubdomain[]
 
   @@unique([name])
   @@unique([nameEn])
@@ -223,9 +195,7 @@ model DictSubdomain {
   updatedAt DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
   deletedAt DateTime? @map("deleted_at") @db.Timestamptz(6)
 
-  domain         DictDomain               @relation(fields: [domainId], references: [id], onDelete: Restrict)
-  benchmarkTests BenchmarkTestSubdomain[]
-  datasetSubsets DatasetSubsetSubdomain[]
+  domain DictDomain @relation(fields: [domainId], references: [id], onDelete: Restrict)
 
   @@unique([domainId, name])
   @@unique([domainId, nameEn])
@@ -234,389 +204,40 @@ model DictSubdomain {
   @@map("taxonomy_subdomains")
 }
 
-model Benchmark {
-  // Stored as VARCHAR(160) for historical reasons (see init migration); UUID
-  // string is generated at the app level via @default(uuid()).
-  id String @id @default(uuid()) @db.VarChar(160)
-
-  name          String  @db.VarChar(500)
-  nameEn        String  @map("name_en") @db.VarChar(500)
-  description   String? @db.Text
-  descriptionEn String? @map("description_en") @db.Text
-
-  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
-  deletedAt DateTime? @map("deleted_at") @db.Timestamptz(6)
-
-  tests BenchmarkTest[]
-
-  metricResults    MetricResult[]
-  metricUploadRows MetricUploadRow[]
-  analyticsEvents  AnalyticsEvent[]
-
-  @@unique([name])
-  @@unique([nameEn])
-  @@index([deletedAt])
-  @@map("benchmarks")
-}
-
-model BenchmarkTest {
-  // Stored as VARCHAR(160) for historical reasons (see init migration); UUID
-  // string is generated at the app level via @default(uuid()).
-  id String @id @default(uuid()) @db.VarChar(160)
-
-  benchmarkId String    @map("benchmark_id") @db.VarChar(160)
-  benchmark   Benchmark @relation(fields: [benchmarkId], references: [id], onDelete: Cascade)
-
-  name             String  @db.VarChar(500)
-  nameEn           String  @map("name_en") @db.VarChar(500)
-  slug             String? @db.VarChar(200)
-  description      String? @db.Text
-  descriptionEn    String? @map("description_en") @db.Text
-  shortDescription String? @map("short_description") @db.Text
-  taskDescription  String? @map("task_description") @db.Text
-
-  instructions   String? @db.Text
-  instructionsEn String? @map("instructions_en") @db.Text
-
-  codebaseName String? @map("codebase_name") @db.VarChar(255)
-  codebaseUrl  String? @map("codebase_url") @db.VarChar(2000)
-
-  // ── Taxonomy FKs (replace removed scalar enums + denormalized macroGroup) ──
-  macroGroupId String?         @map("macro_group_id") @db.Uuid
-  macroGroup   DictMacroGroup? @relation(fields: [macroGroupId], references: [id], onDelete: Restrict)
-
-  taskTypeId String?       @map("task_type_id") @db.Uuid
-  taskType   DictTaskType? @relation(fields: [taskTypeId], references: [id], onDelete: Restrict)
-
-  languageId String?       @map("language_id") @db.Uuid
-  language   DictLanguage? @relation(fields: [languageId], references: [id], onDelete: Restrict)
-
-  difficultyId String?         @map("difficulty_id") @db.Uuid
-  difficulty   DictDifficulty? @relation(fields: [difficultyId], references: [id], onDelete: Restrict)
-
-  confidenceScore Float? @map("confidence_score")
-
-  confidentialityLevel String? @map("confidentiality_level") @db.VarChar(120)
-  knowledgeLevel       String? @map("knowledge_level") @db.VarChar(120)
-  importance           String? @db.VarChar(120)
-  importanceComment    String? @map("importance_comment") @db.Text
-
-  contextFieldFormat String? @map("context_field_format") @db.VarChar(255)
-  answerFieldFormat  String? @map("answer_field_format") @db.VarChar(255)
-  evaluationLogic    String? @map("evaluation_logic") @db.Text
-
-  humanBaseline      Float?  @map("human_baseline")
-  humanBaselineNotes String? @map("human_baseline_notes") @db.Text
-
-  recommendedMetricsDescription String? @map("recommended_metrics_description") @db.Text
-  requiredGigaChatQualityLevel  String? @map("required_gigachat_quality_level") @db.VarChar(120)
-
-  sizeInSamples         Int? @map("size_in_samples")
-  medianSampleSizeWords Int? @map("median_sample_words")
-
-  requestLenMin    Int? @map("request_len_min")
-  requestLenMedian Int? @map("request_len_median")
-  requestLenMax    Int? @map("request_len_max")
-
-  responseLenMin    Int? @map("response_len_min")
-  responseLenMedian Int? @map("response_len_median")
-  responseLenMax    Int? @map("response_len_max")
-
-  // ── Removed: fewShot/rag/tools/reasoning/longContext booleans.
-  //    Capabilities are now an m2m FK to DictCapability via BenchmarkTestCapability.
-
-  isDifficultyAutoCalculated   Boolean @default(false) @map("is_difficulty_auto_calculated")
-  difficultyCalculationComment String? @map("difficulty_calculation_comment") @db.Text
-
-  gigaMetricsCodebaseUrl   String? @map("giga_metrics_codebase_url") @db.VarChar(2000)
-  gigaMetricsAdapterName   String? @map("giga_metrics_adapter_name") @db.VarChar(255)
-  gigaMetricsSetUrl        String? @map("giga_metrics_set_url") @db.VarChar(2000)
-  gigaMetricsLaunchCommand String? @map("giga_metrics_launch_command") @db.Text
-
-  validationStatus BenchmarkValidationStatus? @map("validation_status")
-  isGenerated      Boolean                    @default(false) @map("is_generated")
-  jiraTicketId     String?                    @map("jira_ticket_id") @db.VarChar(255)
-  generatedAt      DateTime?                  @map("generated_at") @db.Timestamptz(6)
-
-  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
-  deletedAt DateTime? @map("deleted_at") @db.Timestamptz(6)
-
-  skills        BenchmarkTestSkill[]
-  abilityTaxons BenchmarkTestAbilityTaxon[]
-  abilityTags   BenchmarkTestAbilityTag[]
-  subGroups     BenchmarkTestSubGroup[]
-  domains       BenchmarkTestDomain[]
-  subdomains    BenchmarkTestSubdomain[]
-  modalities    BenchmarkTestModality[]
-  capabilities  BenchmarkTestCapability[]
-  projectGroups BenchmarkTestProjectGroup[]
-  featureLabels BenchmarkTestFeatureLabel[]
-
-  metrics          BenchmarkTestMetric[]
-  metricResults    MetricResult[]
-  metricUploadRows MetricUploadRow[]
-  analyticsEvents  AnalyticsEvent[]
-  examples         BenchmarkExample[]
-  references       BenchmarkReference[]
-  links            BenchmarkLink[]
-  subDatasets      DatasetSubset[]
-
-  @@unique([benchmarkId, name])
-  @@unique([benchmarkId, nameEn])
-  @@index([benchmarkId])
-  @@index([macroGroupId])
-  @@index([taskTypeId])
-  @@index([languageId])
-  @@index([difficultyId])
-  @@index([deletedAt])
-  @@map("benchmark_tests")
-}
-
-model BenchmarkTestSkill {
-  testId    String @map("test_id") @db.VarChar(160)
-  skill     String @db.VarChar(255)
-  sortOrder Int    @default(0) @map("sort_order")
-
-  test BenchmarkTest @relation(fields: [testId], references: [id], onDelete: Cascade)
-
-  @@id([testId, skill])
-  @@index([skill])
-  @@map("benchmark_test_skills")
-}
-
-model BenchmarkTestAbilityTaxon {
-  testId         String @map("test_id") @db.VarChar(160)
-  abilityTaxonId String @map("ability_taxon_id") @db.Uuid
-  sortOrder      Int    @default(0) @map("sort_order")
-
-  test         BenchmarkTest    @relation(fields: [testId], references: [id], onDelete: Cascade)
-  abilityTaxon DictAbilityTaxon @relation(fields: [abilityTaxonId], references: [id], onDelete: Restrict)
-
-  @@id([testId, abilityTaxonId])
-  @@index([abilityTaxonId])
-  @@map("benchmark_test_ability_taxons")
-}
-
-model BenchmarkTestAbilityTag {
-  testId    String @map("test_id") @db.VarChar(160)
-  tag       String @db.VarChar(255)
-  sortOrder Int    @default(0) @map("sort_order")
-
-  test BenchmarkTest @relation(fields: [testId], references: [id], onDelete: Cascade)
-
-  @@id([testId, tag])
-  @@index([tag])
-  @@map("benchmark_test_ability_tags")
-}
-
-model BenchmarkTestSubGroup {
-  testId     String @map("test_id") @db.VarChar(160)
-  subGroupId String @map("sub_group_id") @db.Uuid
-  sortOrder  Int    @default(0) @map("sort_order")
-
-  test     BenchmarkTest @relation(fields: [testId], references: [id], onDelete: Cascade)
-  subGroup DictSubGroup  @relation(fields: [subGroupId], references: [id], onDelete: Restrict)
-
-  @@id([testId, subGroupId])
-  @@index([subGroupId])
-  @@map("benchmark_test_sub_groups")
-}
-
-model BenchmarkTestDomain {
-  testId    String @map("test_id") @db.VarChar(160)
-  domainId  String @map("domain_id") @db.Uuid
-  sortOrder Int    @default(0) @map("sort_order")
-
-  test   BenchmarkTest @relation(fields: [testId], references: [id], onDelete: Cascade)
-  domain DictDomain    @relation(fields: [domainId], references: [id], onDelete: Restrict)
-
-  @@id([testId, domainId])
-  @@index([domainId])
-  @@map("benchmark_test_domains")
-}
-
-model BenchmarkTestSubdomain {
-  testId      String @map("test_id") @db.VarChar(160)
-  subdomainId String @map("subdomain_id") @db.Uuid
-  sortOrder   Int    @default(0) @map("sort_order")
-
-  test      BenchmarkTest @relation(fields: [testId], references: [id], onDelete: Cascade)
-  subdomain DictSubdomain @relation(fields: [subdomainId], references: [id], onDelete: Restrict)
-
-  @@id([testId, subdomainId])
-  @@index([subdomainId])
-  @@map("benchmark_test_subdomains")
-}
-
-model BenchmarkTestModality {
-  testId     String @map("test_id") @db.VarChar(160)
-  modalityId String @map("modality_id") @db.Uuid
-  sortOrder  Int    @default(0) @map("sort_order")
-
-  test     BenchmarkTest @relation(fields: [testId], references: [id], onDelete: Cascade)
-  modality DictModality  @relation(fields: [modalityId], references: [id], onDelete: Restrict)
-
-  @@id([testId, modalityId])
-  @@index([modalityId])
-  @@map("benchmark_test_modalities")
-}
-
-model BenchmarkTestCapability {
-  testId       String @map("test_id") @db.VarChar(160)
-  capabilityId String @map("capability_id") @db.Uuid
-  sortOrder    Int    @default(0) @map("sort_order")
-
-  test       BenchmarkTest  @relation(fields: [testId], references: [id], onDelete: Cascade)
-  capability DictCapability @relation(fields: [capabilityId], references: [id], onDelete: Restrict)
-
-  @@id([testId, capabilityId])
-  @@index([capabilityId])
-  @@map("benchmark_test_capabilities")
-}
-
-model BenchmarkTestProjectGroup {
-  testId       String @map("test_id") @db.VarChar(160)
-  projectGroup String @map("project_group") @db.VarChar(255)
-  sortOrder    Int    @default(0) @map("sort_order")
-
-  test BenchmarkTest @relation(fields: [testId], references: [id], onDelete: Cascade)
-
-  @@id([testId, projectGroup])
-  @@index([projectGroup])
-  @@map("benchmark_test_project_groups")
-}
-
-model BenchmarkTestFeatureLabel {
-  testId       String @map("test_id") @db.VarChar(160)
-  featureLabel String @map("feature_label") @db.VarChar(255)
-  sortOrder    Int    @default(0) @map("sort_order")
-
-  test BenchmarkTest @relation(fields: [testId], references: [id], onDelete: Cascade)
-
-  @@id([testId, featureLabel])
-  @@index([featureLabel])
-  @@map("benchmark_test_feature_labels")
-}
-
-model DatasetSubset {
-  // Stored as VARCHAR(160) for historical reasons (see init migration); UUID
-  // string is generated at the app level via @default(uuid()).
-  id     String @id @default(uuid()) @db.VarChar(160)
-  testId String @map("test_id") @db.VarChar(160)
-
-  name        String  @db.VarChar(500)
-  nameEn      String? @map("name_en") @db.VarChar(500)
-  description String? @db.Text
-
-  split                 String? @db.VarChar(120)
-  taskTypeId            String? @map("task_type_id") @db.Uuid
-  sizeInSamples         Int?    @map("size_in_samples")
-  medianSampleSizeWords Int?    @map("median_sample_words")
-
-  requestLenMin    Int? @map("request_len_min")
-  requestLenMedian Int? @map("request_len_median")
-  requestLenMax    Int? @map("request_len_max")
-
-  responseLenMin    Int? @map("response_len_min")
-  responseLenMedian Int? @map("response_len_median")
-  responseLenMax    Int? @map("response_len_max")
-
-  sortOrder Int @default(0) @map("sort_order")
-
-  test     BenchmarkTest @relation(fields: [testId], references: [id], onDelete: Cascade)
-  taskType DictTaskType? @relation(fields: [taskTypeId], references: [id], onDelete: Restrict)
-
-  domains    DatasetSubsetDomain[]
-  subdomains DatasetSubsetSubdomain[]
-  examples   BenchmarkExample[]
-
-  metricResults    MetricResult[]
-  metricUploadRows MetricUploadRow[]
-
-  @@index([testId])
-  @@index([taskTypeId])
-  @@map("dataset_subsets")
-}
-
-model DatasetSubsetDomain {
-  subsetId  String @map("subset_id") @db.VarChar(160)
-  domainId  String @map("domain_id") @db.Uuid
-  sortOrder Int    @default(0) @map("sort_order")
-
-  subset DatasetSubset @relation(fields: [subsetId], references: [id], onDelete: Cascade)
-  domain DictDomain    @relation(fields: [domainId], references: [id], onDelete: Restrict)
-
-  @@id([subsetId, domainId])
-  @@index([domainId])
-  @@map("dataset_subset_domains")
-}
-
-model DatasetSubsetSubdomain {
-  subsetId    String @map("subset_id") @db.VarChar(160)
-  subdomainId String @map("subdomain_id") @db.Uuid
-  sortOrder   Int    @default(0) @map("sort_order")
-
-  subset    DatasetSubset @relation(fields: [subsetId], references: [id], onDelete: Cascade)
-  subdomain DictSubdomain @relation(fields: [subdomainId], references: [id], onDelete: Restrict)
-
-  @@id([subsetId, subdomainId])
-  @@index([subdomainId])
-  @@map("dataset_subset_subdomains")
-}
-
-model BenchmarkExample {
-  id       Int     @id @default(autoincrement())
-  testId   String  @map("test_id") @db.VarChar(160)
-  subsetId String? @map("subset_id") @db.VarChar(160)
-
-  input       String  @db.Text
-  output      String  @db.Text
-  explanation String? @db.Text
-  sortOrder   Int     @default(0) @map("sort_order")
-
-  test   BenchmarkTest  @relation(fields: [testId], references: [id], onDelete: Cascade)
-  subset DatasetSubset? @relation(fields: [subsetId], references: [id], onDelete: Cascade)
-
-  @@index([testId])
-  @@index([subsetId])
-  @@map("benchmark_examples")
-}
-
-model BenchmarkReference {
-  id     Int    @id @default(autoincrement())
-  testId String @map("test_id") @db.VarChar(160)
-
-  title     String @db.VarChar(500)
-  url       String @db.VarChar(2000)
-  sortOrder Int    @default(0) @map("sort_order")
-
-  test BenchmarkTest @relation(fields: [testId], references: [id], onDelete: Cascade)
-
-  @@index([testId])
-  @@map("benchmark_references")
-}
-
-model BenchmarkLink {
-  id     Int    @id @default(autoincrement())
-  testId String @map("test_id") @db.VarChar(160)
-
-  type      BenchmarkLinkType
-  title     String            @db.VarChar(500)
-  url       String            @db.VarChar(2000)
-  sortOrder Int               @default(0) @map("sort_order")
-
-  test BenchmarkTest @relation(fields: [testId], references: [id], onDelete: Cascade)
-
-  @@index([testId])
-  @@index([type])
-  @@map("benchmark_links")
+model CatalogEntry {
+  id String @id @default(uuid()) @db.Uuid
+
+  // Identifier of the Test owned by benchmark-service. This is deliberately a
+  // scalar reference: Catalog moderation must not depend on a local Test row or
+  // on a cross-service foreign key.
+  testId String @unique @map("test_id") @db.VarChar(160)
+
+  authorId String? @map("author_id") @db.Uuid
+  author   User?   @relation("CatalogEntryAuthor", fields: [authorId], references: [id], onDelete: SetNull)
+
+  sourceConversationId String?       @unique @map("source_conversation_id") @db.Uuid
+  sourceConversation   Conversation? @relation("CatalogEntrySourceConversation", fields: [sourceConversationId], references: [id], onDelete: SetNull)
+
+  status          BenchmarkValidationStatus @default(validation)
+  rejectionReason String?                   @map("rejection_reason") @db.Text
+
+  reviewedById String? @map("reviewed_by_id") @db.Uuid
+  reviewedBy   User?   @relation("CatalogEntryReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
+
+  submittedAt DateTime  @default(now()) @map("submitted_at") @db.Timestamptz(6)
+  reviewedAt  DateTime? @map("reviewed_at") @db.Timestamptz(6)
+  archivedAt  DateTime? @map("archived_at") @db.Timestamptz(6)
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@index([status, archivedAt])
+  @@index([authorId, status])
+  @@index([reviewedById])
+  @@map("catalog_entries")
 }
 
 /**
  * Материализованный текст карточки и его embedding для semantic retrieval.
- *
  * Поле embedding обрабатывается raw SQL: Prisma пока не предоставляет
  * типизированные vector operators pgvector.
  */
@@ -626,11 +247,9 @@ model BenchmarkSearchDocument {
   documentText String @map("document_text") @db.Text
   contentHash  String @map("content_hash") @db.VarChar(64)
 
-  searchRu Unsupported("tsvector") @default(dbgenerated()) @map("search_ru")
-  searchEn Unsupported("tsvector") @default(dbgenerated()) @map("search_en")
   embedding           Unsupported("vector")
-  embeddingSpecId     String @map("embedding_spec_id") @db.VarChar(255)
-  embeddingDimensions Int    @map("embedding_dimensions")
+  embeddingSpecId     String                @map("embedding_spec_id") @db.VarChar(255)
+  embeddingDimensions Int                   @map("embedding_dimensions")
 
   sourceUpdatedAt DateTime @map("source_updated_at") @db.Timestamptz(6)
   embeddedAt      DateTime @default(now()) @map("embedded_at") @db.Timestamptz(6)
@@ -639,7 +258,5 @@ model BenchmarkSearchDocument {
 
   @@index([embeddingSpecId, embeddingDimensions])
   @@index([sourceUpdatedAt])
-  @@index([searchRu], type: Gin, map: "benchmark_search_documents_search_ru_idx")
-  @@index([searchEn], type: Gin, map: "benchmark_search_documents_search_en_idx")
   @@map("benchmark_search_documents")
 }

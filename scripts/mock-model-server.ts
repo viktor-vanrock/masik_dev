@@ -4,7 +4,7 @@ import { createServer, IncomingMessage, ServerResponse } from 'node:http';
 const port = positiveInteger(process.env.MOCK_ML_PORT, 8_014);
 const embeddingDimensions = positiveInteger(
   process.env.MOCK_ML_EMBEDDING_DIMENSIONS,
-  1_024
+  4_096
 );
 
 const server = createServer((request, response) => {
@@ -17,7 +17,8 @@ const server = createServer((request, response) => {
 server.listen(port, '127.0.0.1', () => {
   process.stdout.write(
     `[mock-ml] listening on http://localhost:${port}\n` +
-    `[mock-ml] embeddings: POST /v1/embeddings (${embeddingDimensions} values)\n`
+    `[mock-ml] embeddings: POST /v1/embeddings (${embeddingDimensions} values)\n` +
+    '[mock-ml] reranker:  POST /v1/rerank\n'
   );
 });
 
@@ -46,6 +47,32 @@ async function handle(
     return;
   }
 
+  if ('/v1/rerank' === request.url) {
+    const query = extract(readString(body.query, 'query'), '<Query>:');
+    const documents = readStringArray(body.documents, 'documents');
+    const queryTokens = tokenize(query);
+    const results = documents
+      .map((document, index) => ({
+        index,
+        relevance_score: lexicalScore(
+          queryTokens,
+          tokenize(extract(document, '<Document>:'))
+        ),
+      }))
+      .sort(
+        (left, right) =>
+          right.relevance_score - left.relevance_score ||
+          left.index - right.index
+      );
+
+    respond(response, 200, {
+      id: `rerank-mock-${Date.now()}`,
+      model: readString(body.model, 'model'),
+      results,
+    });
+    return;
+  }
+
   respond(response, 404, { error: { message: 'Not found' } });
 }
 
@@ -64,6 +91,15 @@ function vector(value: string, dimensions: number): number[] {
   return result;
 }
 
+function lexicalScore(
+  query: ReadonlySet<string>,
+  document: ReadonlySet<string>
+): number {
+  if (0 === query.size) return 0;
+  const matches = [...query].filter((token) => document.has(token)).length;
+  return Number((matches / query.size).toFixed(6));
+}
+
 function tokenize(value: string): ReadonlySet<string> {
   return new Set(
     value
@@ -73,6 +109,14 @@ function tokenize(value: string): ReadonlySet<string> {
       .split(/\s+/)
       .filter((token) => token.length > 1)
   );
+}
+
+function extract(value: string, marker: string): string {
+  const start = value.indexOf(marker);
+  if (start < 0) return value;
+  const tail = value.slice(start + marker.length);
+  const end = tail.indexOf('<|im_end|>');
+  return (end < 0 ? tail : tail.slice(0, end)).trim();
 }
 
 async function readJson(

@@ -1,12 +1,17 @@
-# Interviewer: контракт создания нового бенчмарка
+# Interviewer: единый разговор, поиск и создание бенчмарка
 
 ## Граница ответственности
 
-Interviewer не участвует в поиске рекомендаций, embeddings, pgvector или
-reranking. Catalogue подключает его только после явного действия пользователя:
+Catalogue подключает Interviewer при открытии любого чата. Пользовательский
+текст всегда отправляется агенту: агент отвечает на сообщение, при необходимости
+уточняет задачу и предлагает найти готовый тест или создать свой. Поиск и запуск
+изобретателя выполняются только через инструменты агента. Embeddings и pgvector
+остаются в Catalogue.
 
-- `reject_recommendation` — найденная карточка не подошла;
-- `start_benchmark_creation` — пользователь сразу выбрал создание нового.
+Каждый `reject_recommendation` отправляется в тот же разговор как
+`recommendation_rejected`, даже если другие карточки ещё доступны. Выбор карточки
+также передаётся агенту и сохраняет возможность продолжать чат. Действие
+`start_benchmark_creation` добавляет сообщение «Хочу создать свой бенчмарк.».
 
 На один conversation Catalogue открывает отдельное WebSocket-соединение.
 URL и Bearer-ключ задаются через `THIRD_PARTY_WS_URL` и
@@ -19,7 +24,8 @@ URL и Bearer-ключ задаются через `THIRD_PARTY_WS_URL` и
 ```json
 {
   "type": "init",
-  "intent": "create_new",
+  "conversationId": "conversation-uuid",
+  "intent": null,
   "history": [
     {
       "role": "user",
@@ -64,11 +70,58 @@ URL и Bearer-ключ задаются через `THIRD_PARTY_WS_URL` и
 }
 ```
 
-`history` может также содержать предыдущие agent `question/result` и ответы
+`history` может также содержать предыдущие agent `text/question/recommendations/result` и ответы
 пользователя. После сетевого reconnect Catalogue сначала повторно отправляет
 актуальный `init`, а затем накопленные сообщения.
 
+Каждый элемент сохранённой истории включает `id` сообщения. Factory может
+передавать стабильный UUID `eventId` в исходящем payload; Catalogue использует
+его как Message ID и сохраняет повторную доставку через upsert без дубликатов.
+При обрыве между карточками и последующим текстом Factory сравнивает outbox
+с ID в `init.history` и повторяет только недоставленные части ответа.
+Транспорт добавляет `id=eventId` в reconnect history только после успешного
+сохранения сообщения в БД: получение WebSocket frame само по себе не считается
+подтверждением доставки.
+
 ## Interviewer -> Catalogue
+
+Обычный ответ чатбота:
+
+```json
+{
+  "type": "message",
+  "isFinal": false,
+  "content": { "kind": "text", "label": "Могу найти готовый тест или помочь создать свой." }
+}
+```
+
+Карточки, выбранные агентом после вызова `search_benchmarks`:
+
+```json
+{
+  "type": "recommendations",
+  "isFinal": false,
+  "content": {
+    "kind": "recommendations",
+    "label": "Нашёл тесты для вашей задачи.",
+    "benchmarks": [
+      { "benchmarkId": "real-catalogue-test-id", "explanation": "Проверяет нужные навыки." }
+    ]
+  }
+}
+```
+
+Catalogue сохраняет обычный ответ как agent `text`, а рекомендации — как agent
+`text` с `options={"kind":"recommendations","benchmarks":[...]}` и настоящие
+сущности `Recommendation`. Browser получает прежнее событие `recommendation_result`
+с `requestId`, равным ID сохранённого сообщения, `label`, карточками и объяснениями.
+Поиск через инструмент не создаёт отдельный `RecommendationRequest`.
+
+Внутри Catalogue и в Browser API идентификатор теста называется `testId`:
+сохранённые `options.benchmarks` и `explanations` содержат `testId`. Только на
+границе Factory WS транспорт переводит его в совместимое имя `benchmarkId`,
+в том числе во вложенных карточках истории. Это ID теста, а не родительского
+Benchmark. Порядок карточек соответствует порядку, выбранному агентом.
 
 Вопрос со свободным вводом:
 
@@ -117,45 +170,44 @@ URL и Bearer-ключ задаются через `THIRD_PARTY_WS_URL` и
 
 `content.benchmarkId` опционален. Его можно передавать только если Interviewer
 действительно создал сущность в Catalogue и возвращает её настоящий ID. Для
-текстового ТЗ поле нужно опустить. Catalogue сохраняет result, завершает
-conversation и показывает `label` обычным сообщением, не карточкой найденного
-бенчмарка.
+текстового ТЗ поле нужно опустить. Catalogue сохраняет result и показывает `label`
+обычным сообщением. Ответ или карточка не закрывают разговор.
 
 ## Транспорт
 
 - JSON text frames;
 - стандартные WebSocket ping/pong должны поддерживаться;
 - Bearer header передаётся, только если задан ключ;
-- `result` завершает диалог; `question` с `isFinal=true` также закрывает WS;
+- `message`, `question`, `recommendations` и `result` сохраняют активный WS;
+- сообщения разрешены и во время генерации; повторный запуск предотвращает
+  сохранённый контекст агента и уникальный creator job на conversation;
 - `error` передаётся на фронт без завершения conversation;
 - повторные/невалидные payload не должны приводить к созданию дубликатов на
   стороне Interviewer.
 
-## Что не нужно реализовывать в Interviewer
+## Долговременный контекст агента
 
-- вызов embedder;
-- работу с pgvector;
-- reranking кандидатов;
-- выбор существующих BenchmarkTest;
-- Kafka-контракты рекомендаций.
+Поисковый инструмент вызывает `POST /api/internal/v1/interviewer/benchmark-tests/search-agent`
+с Bearer-токеном и `{"query":"...","top_k":3}`. Ответ содержит `retrieval_version`
+и `candidates` с полями `benchmark_id`, `benchmark_description`, `score`,
+`source_updated_at`. Описание — поисковый документ с названием и характеристиками
+реального теста. Маршрут использует текущий `retrieve` с точным векторным поиском
+в pgvector; legacy `/search` сохраняет прежний контракт и алгоритм.
 
-## Режим Factory и восстановление
+`GET` и `PUT /api/internal/v1/interviewer/conversations/:conversationId/agent-context`
+требуют межсервисный Bearer-токен (`THIRD_PARTY_API_KEY`, совпадающий с
+`SERVICE_AUTH_TOKEN` Factory). PUT принимает `{"context": {...}}`; обе операции
+возвращают `{"context": object|null}`. Неизвестный conversation возвращает 404,
+некорректный UUID/необъектный context — 400, context свыше 1 MiB — 413.
 
-По умолчанию Factory использует `CATALOGUE_WORKFLOW=creation`. В этом режиме
-не создаются клиенты эмбеддингов/каталога и не запускается опрос старых Inventor
-endpoint'ов. При `init.intent=create_new` WebSocket ведёт сценарий создания
-бенчмарка.
-Режим `CATALOGUE_WORKFLOW=legacy` включается явно и сохраняет старые
-REST-маршруты рекомендаций. Внутренний текстовый поиск только для этого режима
-принимает `POST /api/internal/v1/interviewer/benchmark-tests/search`
-с тем же межсервисным Bearer-токеном. Запрос содержит `query` и `top_k`, ответ —
-`retrieval_version` и `candidates`. `benchmark_id` обозначает ID теста;
-`dataset_id` содержит ID первого набора данных теста, а для теста без набора —
-явный служебный идентификатор `benchmark-test:<ID теста>`.
-`THIRD_PARTY_API_KEY` backend должен совпадать с `SERVICE_AUTH_TOKEN` Factory.
+Factory хранит нативную историю сообщений модели, связанные `tool_calls` и
+`tool`-ответы, requirements, состояние готовности Brief и ID генерации. Context
+сохраняется до/после инструментов и восстанавливается при reconnect. Catalogue
+хранит объект в `conversations.agent_context`; публичные ответы истории чата
+не включают его. Требуется миграция `20261006090000_interviewer_agent_context`.
 
-При reconnect backend отправляет историю с уже отправленными user messages
-и полученными вопросами. Если история заканчивается вопросом агента, Factory
-ждёт новый ответ, не генерируя повторный вопрос. Результат без `benchmarkId`
-валиден. Ошибка передаётся как `type=error`, `isFinal=true`,
-`content={"message":"..."}`; backend показывает её, но не завершает conversation.
+`generate_benchmark` использует прежний durable creator-job endpoint. При
+принятии валидного Brief Catalogue атомарно устанавливает `intent=create_new` и
+`status=generating`, в том числе для разговоров с прежним `find_existing` или
+пустым intent. Уникальность задания на conversation защищает от повторной
+генерации после reconnect.

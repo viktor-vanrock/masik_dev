@@ -2,6 +2,8 @@ import {
   Body,
   Controller,
   Get,
+  HttpCode,
+  HttpStatus,
   Param,
   Post,
   UseGuards,
@@ -40,6 +42,7 @@ export class ExternalBenchmarkTestsController {
   ) {}
 
   @Post('search')
+  @HttpCode(HttpStatus.OK)
   @CsrfExempt()
   @ApiOperation({
     summary: 'Search benchmark tests for external services',

@@ -10,6 +10,7 @@ import { IRecommendationsRepository } from './repository/recommendations.reposit
 import {
   CreateRecommendationsParams,
   UpdateRecommendationStatusParams,
+  UpdateRecommendationStatusResult,
 } from './types';
 
 @Injectable()
@@ -30,7 +31,7 @@ export class RecommendationsService {
 
     return this.repository.createMany({
       conversationId: params.conversationId,
-      benchmarkIds: params.benchmarkIds,
+      testIds: params.testIds,
     });
   }
 
@@ -44,11 +45,11 @@ export class RecommendationsService {
     return this.repository.findByConversationId(conversationId);
   }
 
-  async findByConversationAndBenchmark(
+  async findByConversationAndTest(
     conversationId: string,
-    benchmarkId: string
+    testId: string
   ): Promise<Recommendation | null> {
-    return this.repository.findByConversationAndBenchmark(conversationId, benchmarkId);
+    return this.repository.findByConversationAndTest(conversationId, testId);
   }
 
   async findById(id: string): Promise<Recommendation> {
@@ -72,12 +73,15 @@ export class RecommendationsService {
 
   async updateStatus(
     params: UpdateRecommendationStatusParams
-  ): Promise<Recommendation> {
+  ): Promise<UpdateRecommendationStatusResult> {
     const recommendation = await this.repository.findById(params.id);
     if (!recommendation) {
       throw new NotFoundException(
         `Recommendation "${params.id}" was not found`
       );
+    }
+    if (params.status === recommendation.status) {
+      return { recommendation, transitioned: false };
     }
     if ('pending' !== recommendation.status) {
       throw new BadRequestException(
@@ -85,6 +89,28 @@ export class RecommendationsService {
       );
     }
 
-    return this.repository.updateStatus(params.id, params.status);
+    const updated = await this.repository.updatePendingStatus(
+      params.id,
+      params.status
+    );
+    if (updated) return { recommendation: updated, transitioned: true };
+
+    // Another handler/process won the compare-and-set between our read and
+    // update. A duplicate of the same command is idempotent; an opposite
+    // command remains a conflict.
+    const current = await this.repository.findById(params.id);
+    if (current?.status === params.status) {
+      return { recommendation: current, transitioned: false };
+    }
+
+    if (!current) {
+      throw new NotFoundException(
+        `Recommendation "${params.id}" was not found`
+      );
+    }
+
+    throw new BadRequestException(
+      `Recommendation "${params.id}" is already ${current.status}`
+    );
   }
 }

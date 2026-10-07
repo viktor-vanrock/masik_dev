@@ -1,35 +1,45 @@
 import { randomUUID } from 'node:crypto';
-import { BadRequestException, Inject, Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, Inject, Injectable, Logger, Optional } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { BenchmarkSearchService } from '@/catalog/search/benchmark-search.service';
 import { RecommendationRequest } from '@/generated/prisma/client';
-import { FactorySelectionService, SelectedRecommendation } from './factory-selection.service';
+import { FactorySelectionService } from './factory-selection.service';
 import { IRecommendationRequestsRepository } from './repository/recommendation-requests.repository.interface';
 import {
   CreateRecommendationRequestParams,
   RecommendationResultItem,
   RecommendationResultNotification,
 } from './types';
-
+import type { RecommendationEnvType } from '@/configs/types';
 
 const MAX_TOP_K = 20;
-const DEFAULT_TOP_K = 3;
 
 @Injectable()
 export class RecommendationRequestsService {
   private readonly logger = new Logger(RecommendationRequestsService.name);
+  private readonly maxConcurrentExecutions: number;
+  private activeExecutions = 0;
+  private readonly selectionProvider: 'retrieval' | 'factory';
 
   constructor(
     @Inject(IRecommendationRequestsRepository)
     private readonly repository: IRecommendationRequestsRepository,
     private readonly benchmarkSearchService: BenchmarkSearchService,
-    private readonly selection: FactorySelectionService
-  ) {}
+    configService: ConfigService,
+    @Optional() private readonly selection?: FactorySelectionService
+  ) {
+    this.selectionProvider = configService.getOrThrow<RecommendationEnvType>('recommendation').selectionProvider ?? 'retrieval';
+    this.maxConcurrentExecutions =
+      configService.getOrThrow<RecommendationEnvType>(
+        'recommendation'
+      ).maxConcurrentExecutions;
+  }
 
   async createPending(
     params: CreateRecommendationRequestParams
   ): Promise<RecommendationRequest> {
     const query = params.query.trim();
-    const topK = params.topK ?? DEFAULT_TOP_K;
+    const topK = params.topK ?? ('factory' === this.selectionProvider ? 3 : 1);
 
     if (!query) {
       throw new BadRequestException(
@@ -54,61 +64,40 @@ export class RecommendationRequestsService {
   async execute(
     request: RecommendationRequest
   ): Promise<RecommendationResultNotification> {
+    if (this.activeExecutions >= this.maxConcurrentExecutions) {
+      this.logger.warn(
+        'Recommendation capacity exhausted: ' +
+        `active=${this.activeExecutions}, ` +
+        `limit=${this.maxConcurrentExecutions}, requestId="${request.id}"`
+      );
+      return this.failRequest(
+        request,
+        'RECOMMENDATION_OVERLOADED',
+        'Recommendation service is at capacity; retry later'
+      );
+    }
+
+    this.activeExecutions += 1;
     try {
-      let retrieval = await this.benchmarkSearchService.retrieve(
-        request.query, request.id
+      const retrieval = await this.benchmarkSearchService.retrieve(
+        request.query
       );
-      let selected: SelectedRecommendation[];
-      const localSelection = () => retrieval.candidates.slice(0, request.topK).map(
-        ({ benchmarkId }) => ({ benchmarkId, explanation: 'Найдено по текстовому совпадению в каталоге.' })
+      const ranking = await this.rankCandidates(
+        request.query,
+        retrieval.candidates,
+        request.id,
+        request.topK
       );
-      if ('postgres-substring-v1' === retrieval.retrievalVersion) {
-        this.logger.warn(
-          `Recommendation selection without model: requestId="${request.id}", mode="text_search", ` +
-          `reason="${retrieval.fallbackReason ?? 'text_search_retrieval'}", candidates=${retrieval.candidates.length}`
-        );
-        selected = localSelection();
-      } else {
-        try {
-          selected = await this.selection.select(
-            request.id, request.query, retrieval.candidates, request.topK
-          );
-        } catch (error: unknown) {
-          const message = error instanceof Error ? error.message : String(error);
-          this.logger.warn(
-            `Recommendation selection without model: requestId="${request.id}", mode="text_search", ` +
-            `reason="factory_selection_failed", error=${JSON.stringify(message)}`
-          );
-          retrieval = await this.benchmarkSearchService.retrieveNaive(request.query);
-          selected = localSelection();
-        }
-      }
-      if (selected.length < request.topK) {
-        const selectedIds = new Set(selected.map((item) => item.benchmarkId));
-        selected = [
-          ...selected,
-          ...retrieval.candidates
-            .filter((candidate) => !selectedIds.has(candidate.benchmarkId))
-            .slice(0, request.topK - selected.length)
-            .map(({ benchmarkId }) => ({
-              benchmarkId,
-              explanation: 'Найдено по поисковому совпадению в каталоге.',
-            })),
-        ];
-      }
-      const candidatesById = new Map(retrieval.candidates.map((item) => [item.benchmarkId, item]));
+      const selected = ranking.candidates.slice(0, request.topK);
       const resultPayload: RecommendationResultItem[] = selected.map(
-        (selection, index) => {
-          const candidate = candidatesById.get(selection.benchmarkId);
-          if (!candidate) throw new Error('Factory selected an unknown candidate');
-          return ({
-            benchmarkId: candidate.benchmarkId,
-            rank: index + 1,
-            score: candidate.score,
-            sourceUpdatedAt: candidate.sourceUpdatedAt,
-            explanation: selection.explanation,
-          });
-        }
+        ({ candidate, rerankScore, explanation }, index) => ({
+          testId: candidate.testId,
+          rank: index + 1,
+          score: candidate.score,
+          rerankScore,
+          sourceUpdatedAt: candidate.sourceUpdatedAt,
+          ...(explanation ? { explanation } : {}),
+        })
       );
 
       const completed = await this.repository.complete({
@@ -116,13 +105,15 @@ export class RecommendationRequestsService {
         retrievalVersion: retrieval.retrievalVersion,
         retrievalDurationMs: retrieval.durationMs,
         candidatePayload: retrieval.candidates,
+        rerankerVersion: ranking.rerankerVersion,
         resultPayload,
       });
 
       this.logger.log(
         'Recommendation request completed: ' +
         `requestId="${request.id}", candidates=${retrieval.candidates.length}, ` +
-        `results=${completed.recommendations.length}`
+        `results=${completed.recommendations.length}, ` +
+        `reranker="${ranking.rerankerVersion ?? 'postgres-retrieval'}"`
       );
 
       return {
@@ -132,8 +123,8 @@ export class RecommendationRequestsService {
         retrievalVersion: retrieval.retrievalVersion,
         recommendations: completed.recommendations,
         explanations: resultPayload.filter((item) => completed.recommendations.some(
-          (recommendation) => recommendation.benchmarkId === item.benchmarkId
-        )).map(({ benchmarkId, explanation }) => ({ benchmarkId, explanation })),
+          (recommendation) => recommendation.testId === item.testId
+        )).map(({ testId, explanation }) => ({ testId, explanation })),
       };
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : String(error);
@@ -142,21 +133,93 @@ export class RecommendationRequestsService {
         `error="${message}"`
       );
 
-      const failed = await this.repository.fail({
-        id: request.id,
-        errorCode: 'RECOMMENDATION_SEARCH_FAILED',
-        errorMessage: message,
-        retryable: true,
-      });
-
-      return {
-        status: 'failed',
-        requestId: failed.id,
-        conversationId: failed.conversationId,
-        errorCode: failed.errorCode ?? 'RECOMMENDATION_SEARCH_FAILED',
-        message: failed.errorMessage ?? message,
-        retryable: failed.retryable ?? true,
-      };
+      return this.failRequest(
+        request,
+        'RECOMMENDATION_SEARCH_FAILED',
+        message
+      );
+    } finally {
+      this.activeExecutions -= 1;
     }
+  }
+
+  getLoadSnapshot(): {
+    activeExecutions: number;
+    maxConcurrentExecutions: number;
+  } {
+    return {
+      activeExecutions: this.activeExecutions,
+      maxConcurrentExecutions: this.maxConcurrentExecutions,
+    };
+  }
+
+  private async failRequest(
+    request: RecommendationRequest,
+    errorCode: string,
+    message: string
+  ): Promise<RecommendationResultNotification> {
+    const failed = await this.repository.fail({
+      id: request.id,
+      errorCode,
+      errorMessage: message,
+      retryable: true,
+    });
+
+    return {
+      status: 'failed',
+      requestId: failed.id,
+      conversationId: failed.conversationId,
+      errorCode: failed.errorCode ?? errorCode,
+      message: failed.errorMessage ?? message,
+      retryable: failed.retryable ?? true,
+    };
+  }
+
+  private async rankCandidates(
+    query: string,
+    candidates: Awaited<ReturnType<BenchmarkSearchService['retrieve']>>['candidates'],
+    requestId: string,
+    topK: number
+  ): Promise<{
+    candidates: readonly {
+      candidate: (typeof candidates)[number];
+      rerankScore: number | null;
+      explanation?: string;
+    }[];
+    rerankerVersion: string | null;
+  }> {
+    if (0 === candidates.length) {
+      return { candidates: [], rerankerVersion: null };
+    }
+
+    if ('factory' === this.selectionProvider) {
+      if (!this.selection) throw new Error('Factory selection is not configured');
+      try {
+        const selected = await this.selection.select(requestId, query, candidates, topK);
+        const candidatesById = new Map(candidates.map((candidate) => [candidate.testId, candidate]));
+        const ranked = selected.map(({ testId, explanation }) => {
+          const candidate = candidatesById.get(testId);
+          if (!candidate) throw new Error('Factory selected an unknown candidate');
+          return { candidate, rerankScore: null, explanation };
+        });
+        return {
+          candidates: ranked,
+          rerankerVersion: 'factory-selection-v1',
+        };
+      } catch {
+        this.logger.warn(`Factory selection unavailable: requestId="${requestId}", using retrieval order`);
+        return {
+          candidates: candidates.map((candidate) => ({ candidate, rerankScore: null })),
+          rerankerVersion: null,
+        };
+      }
+    }
+
+    // Hybrid pgvector/FTS already determines the order. No separate model
+    // endpoint is needed; this also applies to text-only fallback results.
+    return {
+      candidates: candidates.map((candidate) => ({ candidate, rerankScore: null })),
+      rerankerVersion: null,
+    };
   }
 }

@@ -5,7 +5,7 @@ import {
 
 export type CreateRecommendationsInput = {
   conversationId: string;
-  benchmarkIds: string[];
+  testIds: string[];
 };
 
 export abstract class IRecommendationsRepository {
@@ -24,13 +24,13 @@ export abstract class IRecommendationsRepository {
     userId: string,
   ): Promise<Nullable<Recommendation>>;
 
-  abstract findByConversationAndBenchmark(
+  abstract findByConversationAndTest(
     conversationId: string,
-    benchmarkId: string
+    testId: string
   ): Promise<Nullable<Recommendation>>;
 
-  abstract updateStatus(
+  abstract updatePendingStatus(
     id: string,
     status: RecommendationStatus,
-  ): Promise<Recommendation>;
+  ): Promise<Nullable<Recommendation>>;
 }

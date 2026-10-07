@@ -38,7 +38,7 @@ export class HypothesesRepository implements IHypothesesRepository {
       const generation = await tx.hypothesisGeneration.create({
         data: {
           conversationId: params.conversationId,
-          benchmarkId: params.benchmarkId,
+          testId: params.testId,
           attemptNumber,
           status: HypothesisGenerationStatus.pending,
         },

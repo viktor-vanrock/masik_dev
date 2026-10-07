@@ -309,8 +309,8 @@ export class BenchmarkJobsService {
             SELECT status, intent FROM conversations
             WHERE id::text = ${request.interview_session_id} FOR UPDATE
           `;
-          if (!conversations[0] || conversations[0].intent !== 'create_new') {
-            throw apiError(404, 'conversation_not_found', 'Benchmark creation conversation not found');
+          if (!conversations[0]) {
+            throw apiError(404, 'conversation_not_found', 'Conversation not found');
           }
           const existing = await tx.$queryRaw<ExistingJob[]>`
             SELECT id::text, request_hash
@@ -331,7 +331,7 @@ export class BenchmarkJobsService {
               creator_job_id: existing[0].id,
             };
           }
-          if (conversations[0].status !== 'active') {
+          if (!['active', 'awaiting_choice'].includes(conversations[0].status)) {
             throw apiError(409, 'conversation_not_active', 'Conversation cannot start generation');
           }
           const id = randomUUID();
@@ -355,7 +355,7 @@ export class BenchmarkJobsService {
             )
           `;
           await tx.$executeRaw`
-            UPDATE conversations SET status = 'generating', updated_at = now()
+            UPDATE conversations SET status = 'generating', intent = 'create_new', updated_at = now()
             WHERE id::text = ${request.interview_session_id}
           `;
           this.logger.log({ event: 'inventor.job.accepted', conversationId: request.interview_session_id,

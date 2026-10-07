@@ -3,7 +3,8 @@ import { Type } from 'class-transformer';
 import {
   IsArray,
   IsBoolean,
-  IsEnum,
+  IsEmpty,
+  IsIn,
   IsInt,
   IsNotEmpty,
   IsNumber,
@@ -11,20 +12,27 @@ import {
   IsString,
   IsUrl,
   IsUUID,
+  MaxLength,
   Min,
   ValidateNested,
 } from 'class-validator';
-import {
-  BenchmarkLinkType,
-  BenchmarkValidationStatus,
-} from '@/generated/prisma/client';
+import { BENCHMARK_LINK_TYPES } from '@/benchmark-service/contracts/benchmark-integration.v1';
+import { IsOptionalIfUndefined } from '@/common/decorators/is-optional-if-undefined.decorator';
+
+type BenchmarkLinkKind = (typeof BENCHMARK_LINK_TYPES)[number];
 
 export class BenchmarkCodebaseDto {
   @IsString()
-  @IsOptional()
+  @MaxLength(255)
+  @IsOptionalIfUndefined()
   name?: string;
 
-  @IsUrl({ require_tld: false, require_protocol: true })
+  @IsUrl({
+    protocols: ['http', 'https'],
+    require_tld: false,
+    require_protocol: true,
+  })
+  @MaxLength(2000)
   url!: string;
 }
 
@@ -48,101 +56,130 @@ export class BenchmarkExampleDto {
   input!: string;
 
   @IsString()
-  @IsNotEmpty()
   output!: string;
 
   @IsString()
-  @IsOptional()
+  @IsOptionalIfUndefined()
   explanation?: string;
 }
 
 export class BenchmarkReferenceDto {
   @IsString()
   @IsNotEmpty()
+  @MaxLength(500)
   title!: string;
 
-  @IsUrl({ require_tld: false, require_protocol: true })
+  @IsUrl({
+    protocols: ['http', 'https'],
+    require_tld: false,
+    require_protocol: true,
+  })
+  @MaxLength(2000)
   url!: string;
 }
 
 export class BenchmarkLinkDto {
-  @IsEnum(BenchmarkLinkType)
-  type!: BenchmarkLinkType;
+  @IsIn(BENCHMARK_LINK_TYPES)
+  type!: BenchmarkLinkKind;
 
   @IsString()
   @IsNotEmpty()
+  @MaxLength(500)
   title!: string;
 
-  @IsUrl({ require_tld: false, require_protocol: true })
+  @IsUrl({
+    protocols: ['http', 'https'],
+    require_tld: false,
+    require_protocol: true,
+  })
+  @MaxLength(2000)
   url!: string;
 }
 
-export class CreateSubDatasetDto {
+export class CreateDatasetSubsampleDto {
+  @ApiPropertyOptional({
+    description:
+      'Existing DatasetSubsample id. Send it back on Test update to preserve identity; ignored on create.',
+  })
+  @IsString()
+  @MaxLength(160)
+  @IsOptionalIfUndefined()
+  id?: string;
+
   @IsString()
   @IsNotEmpty()
+  @MaxLength(500)
   name!: string;
 
   @IsString()
   @IsNotEmpty()
+  @MaxLength(500)
   nameEn!: string;
 
   @IsString()
-  @IsOptional()
+  @IsOptionalIfUndefined()
   description?: string;
 
-  @ApiPropertyOptional({ format: 'uuid', description: 'DictTaskType id' })
-  @IsUUID()
-  @IsOptional()
-  taskTypeId?: string;
+  @ApiPropertyOptional({
+    deprecated: true,
+    type: String,
+    format: 'uuid',
+    description: 'DatasetSubsample uses the taxonomy of its parent Test.',
+  })
+  @IsEmpty({
+    message: 'DatasetSubsample taskTypeId must be inherited from Test',
+  })
+  taskTypeId?: never;
 
   @IsInt()
   @Min(0)
-  @IsOptional()
+  @IsOptionalIfUndefined()
   sizeInSamples?: number;
 
   @IsInt()
   @Min(0)
-  @IsOptional()
+  @IsOptionalIfUndefined()
   medianSampleSizeWords?: number;
 
   @ValidateNested()
   @Type(() => BenchmarkLengthDistributionDto)
-  @IsOptional()
+  @IsOptionalIfUndefined()
   requestLengthDist?: BenchmarkLengthDistributionDto;
 
   @ValidateNested()
   @Type(() => BenchmarkLengthDistributionDto)
-  @IsOptional()
+  @IsOptionalIfUndefined()
   responseLengthDist?: BenchmarkLengthDistributionDto;
 
   @IsString()
-  @IsOptional()
+  @MaxLength(120)
+  @IsOptionalIfUndefined()
   split?: string;
 
   @ApiPropertyOptional({
+    deprecated: true,
     type: [String],
-    format: 'uuid',
-    description: 'DictDomain ids',
+    description: 'DatasetSubsample uses the domains of its parent Test.',
   })
-  @IsArray()
-  @IsUUID('all', { each: true })
-  @IsOptional()
-  domainIds?: string[];
+  @IsEmpty({
+    message: 'DatasetSubsample domainIds must be inherited from Test',
+  })
+  domainIds?: never;
 
   @ApiPropertyOptional({
+    deprecated: true,
     type: [String],
-    format: 'uuid',
-    description: 'DictSubdomain ids; each subdomain.domainId must be in domainIds',
+    description: 'DatasetSubsample uses the subdomains of its parent Test.',
   })
-  @IsArray()
-  @IsUUID('all', { each: true })
-  @IsOptional()
-  subdomainIds?: string[];
+  @IsEmpty({
+    message: 'DatasetSubsample subdomainIds must be inherited from Test',
+  })
+  subdomainIds?: never;
 
   @IsArray()
   @ValidateNested({ each: true })
   @Type(() => BenchmarkExampleDto)
-  @IsOptional()
+  @IsOptionalIfUndefined()
   examples?: BenchmarkExampleDto[];
 }
 
@@ -159,10 +196,12 @@ export class CreateBenchmarkTestDto {
 
   @IsString()
   @IsNotEmpty()
+  @MaxLength(500)
   name!: string;
 
   @IsString()
   @IsNotEmpty()
+  @MaxLength(500)
   nameEn!: string;
 
   @IsString()
@@ -170,134 +209,138 @@ export class CreateBenchmarkTestDto {
   description!: string;
 
   @IsString()
-  @IsOptional()
+  @IsOptionalIfUndefined()
   descriptionEn?: string;
 
   @IsString()
-  @IsOptional()
+  @IsOptionalIfUndefined()
   shortDescription?: string;
 
   @IsString()
-  @IsOptional()
+  @IsOptionalIfUndefined()
   taskDescription?: string;
 
   @IsString()
-  @IsOptional()
+  @IsOptionalIfUndefined()
   instructions?: string;
 
   @IsString()
-  @IsOptional()
+  @IsOptionalIfUndefined()
   instructionsEn?: string;
 
   @ValidateNested()
   @Type(() => BenchmarkCodebaseDto)
   @IsOptional()
-  codebase?: BenchmarkCodebaseDto;
+  codebase?: BenchmarkCodebaseDto | null;
 
   @ApiPropertyOptional({ format: 'uuid', description: 'DictMacroGroup id' })
   @IsUUID()
   @IsOptional()
-  macroGroupId?: string;
+  macroGroupId?: string | null;
 
   @ApiPropertyOptional({ format: 'uuid', description: 'DictTaskType id' })
   @IsUUID()
   @IsOptional()
-  taskTypeId?: string;
+  taskTypeId?: string | null;
 
   @ApiPropertyOptional({ format: 'uuid', description: 'DictLanguage id' })
   @IsUUID()
   @IsOptional()
-  languageId?: string;
+  languageId?: string | null;
 
   @ApiPropertyOptional({ format: 'uuid', description: 'DictDifficulty id' })
   @IsUUID()
   @IsOptional()
-  difficultyId?: string;
+  difficultyId?: string | null;
 
   @IsNumber()
-  @IsOptional()
+  @IsOptionalIfUndefined()
   confidenceScore?: number;
 
   @IsString()
-  @IsOptional()
+  @IsOptionalIfUndefined()
   confidentialityLevel?: string;
 
   @IsString()
-  @IsOptional()
+  @IsOptionalIfUndefined()
   knowledgeLevel?: string;
 
   @IsString()
-  @IsOptional()
+  @IsOptionalIfUndefined()
   importance?: string;
 
   @IsString()
-  @IsOptional()
+  @IsOptionalIfUndefined()
   importanceComment?: string;
 
   @IsString()
-  @IsOptional()
+  @IsOptionalIfUndefined()
   contextFieldFormat?: string;
 
   @IsString()
-  @IsOptional()
+  @IsOptionalIfUndefined()
   answerFieldFormat?: string;
 
   @IsString()
-  @IsOptional()
+  @IsOptionalIfUndefined()
   evaluationLogic?: string;
 
   @IsNumber()
-  @IsOptional()
+  @IsOptionalIfUndefined()
   humanBaseline?: number;
 
   @IsString()
-  @IsOptional()
+  @IsOptionalIfUndefined()
   humanBaselineNotes?: string;
 
   @IsString()
-  @IsOptional()
+  @IsOptionalIfUndefined()
   recommendedMetricsDescription?: string;
 
   @IsString()
-  @IsOptional()
+  @IsOptionalIfUndefined()
   requiredGigaChatQualityLevel?: string;
 
   @IsInt()
   @Min(0)
-  @IsOptional()
+  @IsOptionalIfUndefined()
   sizeInSamples?: number;
 
   @IsInt()
   @Min(0)
-  @IsOptional()
+  @IsOptionalIfUndefined()
   medianSampleSizeWords?: number;
 
   @ValidateNested()
   @Type(() => BenchmarkLengthDistributionDto)
-  @IsOptional()
+  @IsOptionalIfUndefined()
   requestLengthDist?: BenchmarkLengthDistributionDto;
 
   @ValidateNested()
   @Type(() => BenchmarkLengthDistributionDto)
-  @IsOptional()
+  @IsOptionalIfUndefined()
   responseLengthDist?: BenchmarkLengthDistributionDto;
 
   @IsBoolean()
-  @IsOptional()
+  @IsOptionalIfUndefined()
   isDifficultyAutoCalculated?: boolean;
 
   @IsString()
-  @IsOptional()
+  @IsOptionalIfUndefined()
   difficultyCalculationComment?: string;
 
   @IsArray()
   @IsString({ each: true })
-  @IsOptional()
+  @IsNotEmpty({ each: true })
+  @MaxLength(255, { each: true })
+  @IsOptionalIfUndefined()
   skills?: string[];
 
   @IsArray()
   @IsString({ each: true })
-  @IsOptional()
+  @IsNotEmpty({ each: true })
+  @MaxLength(255, { each: true })
+  @IsOptionalIfUndefined()
   abilityTags?: string[];
 
   @ApiPropertyOptional({
@@ -307,19 +350,19 @@ export class CreateBenchmarkTestDto {
   })
   @IsArray()
   @IsUUID('all', { each: true })
-  @IsOptional()
+  @IsOptionalIfUndefined()
   subGroupIds?: string[];
 
   @ApiPropertyOptional({ type: [String], format: 'uuid', description: 'DictAbilityTaxon ids' })
   @IsArray()
   @IsUUID('all', { each: true })
-  @IsOptional()
+  @IsOptionalIfUndefined()
   abilityTaxonIds?: string[];
 
   @ApiPropertyOptional({ type: [String], format: 'uuid', description: 'DictDomain ids' })
   @IsArray()
   @IsUUID('all', { each: true })
-  @IsOptional()
+  @IsOptionalIfUndefined()
   domainIds?: string[];
 
   @ApiPropertyOptional({
@@ -329,7 +372,7 @@ export class CreateBenchmarkTestDto {
   })
   @IsArray()
   @IsUUID('all', { each: true })
-  @IsOptional()
+  @IsOptionalIfUndefined()
   subdomainIds?: string[];
 
   @ApiPropertyOptional({
@@ -339,75 +382,89 @@ export class CreateBenchmarkTestDto {
   })
   @IsArray()
   @IsUUID('all', { each: true })
-  @IsOptional()
+  @IsOptionalIfUndefined()
   modalityIds?: string[];
 
   @ApiPropertyOptional({
     type: [String],
     format: 'uuid',
-    description: 'DictCapability ids (replace removed fewShot/rag/tools/reasoning/longContext booleans)',
+    description:
+      'DictCapability ids (replace removed fewShot/rag/tools/reasoning/longContext booleans)',
   })
   @IsArray()
   @IsUUID('all', { each: true })
-  @IsOptional()
+  @IsOptionalIfUndefined()
   capabilityIds?: string[];
 
   // ── Untouched repeated fields ──
 
   @IsArray()
   @IsString({ each: true })
-  @IsOptional()
+  @IsNotEmpty({ each: true })
+  @MaxLength(255, { each: true })
+  @IsOptionalIfUndefined()
   metrics?: string[];
 
   @IsArray()
   @ValidateNested({ each: true })
   @Type(() => BenchmarkExampleDto)
-  @IsOptional()
+  @IsOptionalIfUndefined()
   examples?: BenchmarkExampleDto[];
 
   @IsArray()
   @ValidateNested({ each: true })
   @Type(() => BenchmarkReferenceDto)
-  @IsOptional()
+  @IsOptionalIfUndefined()
   references?: BenchmarkReferenceDto[];
 
   @IsArray()
   @ValidateNested({ each: true })
   @Type(() => BenchmarkLinkDto)
-  @IsOptional()
+  @IsOptionalIfUndefined()
   links?: BenchmarkLinkDto[];
 
   @IsArray()
   @ValidateNested({ each: true })
-  @Type(() => CreateSubDatasetDto)
-  @IsOptional()
-  subDatasets?: CreateSubDatasetDto[];
+  @Type(() => CreateDatasetSubsampleDto)
+  @IsOptionalIfUndefined()
+  datasetSubsamples?: CreateDatasetSubsampleDto[];
 
   @IsString()
-  @IsOptional()
+  @MaxLength(2000)
+  @IsOptionalIfUndefined()
   gigaMetricsCodebaseUrl?: string;
 
   @IsString()
-  @IsOptional()
+  @MaxLength(255)
+  @IsOptionalIfUndefined()
   gigaMetricAdapterName?: string;
 
   @IsString()
-  @IsOptional()
+  @MaxLength(2000)
+  @IsOptionalIfUndefined()
   gigaMetricSetUrl?: string;
 
   @IsString()
-  @IsOptional()
+  @IsOptionalIfUndefined()
   gigaMetricLaunchCommand?: string;
 
-  @IsEnum(BenchmarkValidationStatus)
-  @IsOptional()
-  validationStatus?: BenchmarkValidationStatus;
+  @ApiPropertyOptional({
+    type: String,
+    readOnly: true,
+    description:
+      'Catalog moderation state is not part of the Test specification. Use the catalog moderation endpoint.',
+  })
+  @IsEmpty({
+    message: 'validationStatus belongs to CatalogEntry and cannot be changed through the Test API',
+  })
+  validationStatus?: never;
 
   @IsBoolean()
-  @IsOptional()
+  @IsOptionalIfUndefined()
   isGenerated?: boolean;
 
   @IsString()
-  @IsOptional()
+  @MaxLength(255)
+  @IsOptionalIfUndefined()
   jiraTicketId?: string;
 }

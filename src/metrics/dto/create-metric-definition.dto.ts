@@ -5,10 +5,12 @@ import {
   IsNumber,
   IsObject,
   IsOptional,
+  IsEmpty,
   IsString,
   IsUUID,
   MaxLength,
 } from 'class-validator';
+import { IsOptionalIfUndefined } from '@/common/decorators/is-optional-if-undefined.decorator';
 
 export class CreateMetricDefinitionDto {
   @ApiProperty({
@@ -63,21 +65,29 @@ export class CreateMetricDefinitionDto {
   @IsNumber()
   targetValue?: number | null;
 
-  @ApiPropertyOptional({ example: 'correct / total' })
-  @IsOptional()
-  @IsString()
-  evaluationLogic?: string | null;
+  @ApiPropertyOptional({
+    deprecated: true,
+    type: String,
+    description: 'Evaluation logic belongs to Test, not to Metric.',
+  })
+  @IsEmpty({ message: 'evaluationLogic belongs to Test, not to Metric' })
+  evaluationLogic?: never;
 
-  @ApiPropertyOptional({ example: 'GigaChat Pro or higher' })
-  @IsOptional()
-  @IsString()
-  requiredGigaChatQualityLevel?: string | null;
+  @ApiPropertyOptional({
+    deprecated: true,
+    type: String,
+    description: 'Required GigaChat quality level belongs to Test.',
+  })
+  @IsEmpty({
+    message: 'requiredGigaChatQualityLevel belongs to Test, not to Metric',
+  })
+  requiredGigaChatQualityLevel?: never;
 
   @ApiPropertyOptional({
     example: { source: 'external-evaluation-service' },
     type: Object,
   })
-  @IsOptional()
+  @IsOptionalIfUndefined()
   @IsObject()
   metadata?: Record<string, unknown>;
 }

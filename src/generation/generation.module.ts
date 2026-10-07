@@ -3,9 +3,9 @@ import { BenchmarkJobsController } from './benchmark-jobs.controller';
 import { BenchmarkJobsService } from './benchmark-jobs.service';
 import { GenerationController } from './generation.controller';
 import { InterviewerServiceTokenGuard } from './interviewer-service-token.guard';
-import { ProductionController } from './production.controller';
 import { ProductionJobsController } from './production-jobs.controller';
 import { ProductionJobsService } from './production-jobs.service';
+import { ProductionController } from './production.controller';
 
 @Module({
   controllers: [BenchmarkJobsController, GenerationController, ProductionController, ProductionJobsController],

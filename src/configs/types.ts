@@ -1,3 +1,5 @@
+import type { ConnectionOptions } from 'node:tls';
+
 export type EnvType = {
   nodeEnv: string;
   jwtAccessSecret: string;
@@ -38,6 +40,11 @@ export type AgentEnvType = {
   selectionUrl?: string;
   selectionTimeoutMs?: number;
   apiKey: string;
+  maxActiveSessions: number;
+  maxPendingMessagesPerSession: number;
+  maxBufferedBytesPerSession: number;
+  maxPayloadBytes: number;
+  sessionIdleTimeoutMs: number;
   reconnectInitialDelayMs: number;
   reconnectMaxDelayMs: number;
   reconnectMaxAttempts: number;
@@ -55,10 +62,11 @@ export type VaultEnvType = {
   timeoutMs: number;
 };
 
-/** Legacy Kafka infrastructure is not used by benchmark recommendations. */
 export type KafkaEnvType = {
+  enabled: boolean;
   clientId: string;
   brokers: string[];
+  ssl?: ConnectionOptions;
   consumerGroupId: string;
   connectionTimeoutMs: number;
   requestTimeoutMs: number;
@@ -72,19 +80,25 @@ export type KafkaEnvType = {
 export type EmbeddingProviderMode = 'mock' | 'gigachat';
 
 export type EmbeddingEnvType = {
-  provider: EmbeddingProviderMode;
-  url: string;
-  model: string;
-  specId: string;
   credentials?: string;
-  baseUrl?: string;
   authUrl?: string;
   scope?: string;
+  provider: EmbeddingProviderMode;
+  url: string;
+  apiKey: string;
+  model: string;
+  specId: string;
   dimensions: number;
   sourceDimensions: number;
+  queryInstruction: string;
   timeoutMs: number;
   maxRetries: number;
   retryDelayMs: number;
   retrievalCandidateLimit: number;
   batchSize: number;
+};
+
+export type RecommendationEnvType = {
+  selectionProvider?: 'retrieval' | 'factory';
+  maxConcurrentExecutions: number;
 };

@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { PrismaModule } from '@/prisma/prisma.module';
 import { BenchmarkSearchModule } from '../search/benchmark-search.module';
+import { CatalogTestUsageService } from './catalog-test-usage.service';
 import { DictionaryRegistry } from './dictionary-registry';
 import { AbilityTaxonsHandler } from './handlers/ability-taxons.handler';
 import { CapabilitiesHandler } from './handlers/capabilities.handler';
@@ -20,6 +21,7 @@ import { SettingsService } from './settings.service';
   imports: [PrismaModule, BenchmarkSearchModule],
   controllers: [SettingsController],
   providers: [
+    CatalogTestUsageService,
     MacroGroupsHandler,
     SubGroupsHandler,
     AbilityTaxonsHandler,
