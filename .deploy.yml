@@ -4,8 +4,10 @@ deploy_dev:
   tags:
     - kubernetes-std
   rules:
-    - if: $CI_COMMIT_BRANCH == 'develop'
-  when: manual
+    - if: '$CI_PIPELINE_SOURCE != "merge_request_event" && $CI_COMMIT_BRANCH == "develop"'
+      when: manual
+      allow_failure: true
+    - when: never
   variables:
     ENVIRONMENT: develop
     APP_NAME: benchmark-catalog-back
@@ -26,8 +28,10 @@ deploy_redis_dev:
   tags:
     - kubernetes-std
   rules:
-    - if: $CI_COMMIT_BRANCH == 'develop'
-  when: manual
+    - if: '$CI_PIPELINE_SOURCE != "merge_request_event" && $CI_COMMIT_BRANCH == "develop"'
+      when: manual
+      allow_failure: true
+    - when: never
   variables:
     ENVIRONMENT: develop
     APP_NAME: benchmark-catalog-redis
@@ -52,8 +56,10 @@ deploy_prod:
   tags:
     - p-deployer
   rules:
-    - if: $CI_COMMIT_BRANCH == 'main'
-  when: manual
+    - if: '$CI_PIPELINE_SOURCE != "merge_request_event" && $CI_COMMIT_BRANCH == "main"'
+      when: manual
+      allow_failure: true
+    - when: never
   variables:
     ENVIRONMENT: production
     APP_NAME: benchmark-catalog-back
@@ -74,8 +80,10 @@ deploy_redis_prod:
   tags:
     - p-deployer
   rules:
-    - if: $CI_COMMIT_BRANCH == 'main'
-  when: manual
+    - if: '$CI_PIPELINE_SOURCE != "merge_request_event" && $CI_COMMIT_BRANCH == "main"'
+      when: manual
+      allow_failure: true
+    - when: never
   variables:
     ENVIRONMENT: production
     APP_NAME: benchmark-catalog-redis

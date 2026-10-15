@@ -5,6 +5,13 @@ include:
       - '.deploy.yml'
   - '.deploy.yml'
 
+# MR checks never create images or expose deployment jobs.
+workflow:
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event" && ($CI_MERGE_REQUEST_TARGET_BRANCH_NAME == "develop" || $CI_MERGE_REQUEST_TARGET_BRANCH_NAME == "main")'
+    - if: '$CI_COMMIT_BRANCH == "develop" || $CI_COMMIT_BRANCH == "main"'
+    - when: never
+
 variables:
   # как в .npmrc проекта (npm-proxy может отдавать другой индекс и ломать npm ci)
   NPM_REGISTRY: https://nexus.sberdevices.ru/repository/Npm/
@@ -27,6 +34,9 @@ stages:
   - deploy
 
 .rules:
+  rules_checks:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event" && ($CI_MERGE_REQUEST_TARGET_BRANCH_NAME == "develop" || $CI_MERGE_REQUEST_TARGET_BRANCH_NAME == "main")'
+    - !reference [.rules, rules_main]
   rules_main:
     - if: $CI_COMMIT_BRANCH == 'develop'
     - if: $CI_COMMIT_BRANCH == 'main'
@@ -42,7 +52,7 @@ install_deps:
     - d-rndml-build
   image: registry.sberdevices.ru/rndml/devops/dockerfiles/nodejs-runtime-24:24.13
   rules:
-    - !reference [.rules, rules_main]
+    - !reference [.rules, rules_checks]
   script:
     - |
       if [[ $NPM_REGISTRY != "" ]]; then
@@ -65,7 +75,7 @@ prisma_generate:
   dependencies:
     - install_deps
   rules:
-    - !reference [.rules, rules_main]
+    - !reference [.rules, rules_checks]
   script:
     - npx prisma generate
   artifacts:
@@ -85,7 +95,7 @@ build:
     - install_deps
     - prisma_generate
   rules:
-    - !reference [.rules, rules_main]
+    - !reference [.rules, rules_checks]
   script:
     # npm ci skips postinstall; preserve the KafkaJS fix in the packaged dependencies.
     # Prisma is generated separately on kube-stage above.
@@ -108,21 +118,21 @@ check_lint:
   script:
     - npm run lint
   rules:
-    - !reference [.rules, rules_main]
-  allow_failure: true
+    - !reference [.rules, rules_checks]
+  allow_failure: false
 
 check_test:
   stage: test
   tags:
-    - p-rndml-build
+    - d-rndml-build
   image: registry.sberdevices.ru/rndml/devops/dockerfiles/nodejs-runtime-24:24.13
   dependencies:
     - build
   script:
-    - npm run test -- --passWithNoTests
+    - npm run test:unit -- --ci
   rules:
-    - !reference [.rules, rules_main]
-  allow_failure: true
+    - !reference [.rules, rules_checks]
+  allow_failure: false
 
 docker_kaniko:
   stage: pack
