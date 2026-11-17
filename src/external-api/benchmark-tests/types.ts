@@ -12,6 +12,7 @@ export enum ExternalBenchmarkTestField {
   Importance = 'importance',
   ValidationStatus = 'validationStatus',
   IsGenerated = 'isGenerated',
+  IsBanking = 'isBanking',
 
   Skills = 'skills',
   AbilityTaxons = 'abilityTaxons',

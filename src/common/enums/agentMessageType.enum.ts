@@ -4,5 +4,6 @@ export enum AgentMessageType {
   Question = 'question',
   Result = 'result',
   Hypotheses = 'hypotheses',
+  Progress = 'progress',
   Error = 'error'
 }

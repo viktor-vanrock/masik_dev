@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { assertMutableConversation, lockConversation } from '@/conversations/conversation-access';
 import {
   Recommendation,
   RecommendationStatus,
@@ -24,20 +25,23 @@ export class RecommendationsRepository implements IRecommendationsRepository {
       `Creating recommendations: conversationId="${conversationId}", count=${testIds.length}`
     );
 
-    await this.prisma.recommendation.createMany({
-      data: testIds.map((testId) => ({ conversationId, testId })),
-      skipDuplicates: true,
+    return this.prisma.$transaction(async (tx) => {
+      assertMutableConversation(await lockConversation(tx, conversationId));
+      await tx.recommendation.createMany({
+        data: testIds.map((testId) => ({ conversationId, testId })),
+        skipDuplicates: true,
+      });
+
+      const recommendations = await tx.recommendation.findMany({
+        where: { conversationId, testId: { in: testIds } },
+      });
+
+      this.logger.log(
+        `Recommendations created: conversationId="${conversationId}", count=${recommendations.length}`
+      );
+
+      return recommendations;
     });
-
-    const recommendations = await this.prisma.recommendation.findMany({
-      where: { conversationId, testId: { in: testIds } },
-    });
-
-    this.logger.log(
-      `Recommendations created: conversationId="${conversationId}", count=${recommendations.length}`
-    );
-
-    return recommendations;
   }
 
   async findByConversationId(
@@ -66,7 +70,7 @@ export class RecommendationsRepository implements IRecommendationsRepository {
     return this.prisma.recommendation.findFirst({
       where: {
         id,
-        conversation: { userId },
+        conversation: { userId, isDeleted: false },
       },
     });
   }
@@ -82,9 +86,13 @@ export class RecommendationsRepository implements IRecommendationsRepository {
 
   async updatePendingStatus(
     id: string,
-    status: RecommendationStatus
+    status: RecommendationStatus,
+    userId?: string
   ): Promise<Nullable<Recommendation>> {
     return this.prisma.$transaction(async (transaction) => {
+      const recommendation = await transaction.recommendation.findUnique({ where: { id }, select: { conversationId: true } });
+      if (!recommendation) return null;
+      assertMutableConversation(await lockConversation(transaction, recommendation.conversationId, userId));
       const transition = await transaction.recommendation.updateMany({
         where: { id, status: RecommendationStatus.pending },
         data: { status },

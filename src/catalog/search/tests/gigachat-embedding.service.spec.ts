@@ -291,25 +291,68 @@ describe('GigaChat embeddings', () => {
     expect(result.every((item) => 1024 === item.values.length)).toBe(true);
   });
 
-  it('embeds every part of a long document and normalizes the pooled vector', async () => {
-    const batches: string[][] = [];
-    jest.spyOn(globalThis, 'fetch').mockImplementation(async (url, options) => {
+  it.each(['document', 'query'] as const)('sends a long multilingual %s as one complete input and normalizes the provider vector', async (kind) => {
+    const http = jest.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(token())
+      .mockResolvedValueOnce(vectors([3, 4, ...Array<number>(1022).fill(0)]));
+    const text = 'Русский текст, English text, 日本語, 😊\n'.repeat(300) + 'Конец';
+    const client = service();
+    const result = 'document' === kind
+      ? await client.embedDocument(`  ${text}  `)
+      : await client.embedQuery(`  ${text}  `);
+
+    expect(http.mock.calls.map(([url]) => url)).toEqual([config.authUrl, config.url]);
+    expect(JSON.parse(http.mock.calls[1][1]?.body as string)).toEqual({
+      model: 'Embeddings-2', input: [text],
+    });
+    expect(result.values).toHaveLength(1024);
+    expect(result.values.slice(0, 2)).toEqual([0.6, 0.8]);
+    expect(result.values.slice(2).every((value) => 0 === value)).toBe(true);
+    expect(result.values.reduce((sum, value) => sum + value * value, 0)).toBeCloseTo(1);
+  });
+
+  it('batches whole documents and restores local response indexes across batches', async () => {
+    const texts = Array.from({ length: 5 }, (_, index) =>
+      `Document ${index}: ` + 'Русский текст, English text, 日本語, 😊\n'.repeat(40) + 'Конец'
+    );
+    const http = jest.spyOn(globalThis, 'fetch').mockImplementation(async (url, options) => {
       if (url === config.authUrl) return token();
       const input = JSON.parse(options?.body as string).input as string[];
-      batches.push(input);
-      return new Response(JSON.stringify({ data: input.map((text, index) => ({
-        index, embedding: [text.includes('я') ? 1 : 0, text.includes('x') ? 1 : 0,
-          ...Array<number>(1022).fill(0)],
-      })) }));
+      return new Response(JSON.stringify({ data: input.map((text, index) => {
+        const embedding = Array<number>(1024).fill(0);
+        embedding[texts.indexOf(text)] = 5;
+        return { index, embedding };
+      }).reverse() }));
     });
-    const text = 'я'.repeat(500) + 'x'.repeat(9000);
-    const result = await service().embedDocument(text);
-    expect(batches.length).toBeGreaterThan(1);
-    expect(batches.flat().join('')).toBe(text);
-    expect(batches.flat().every((chunk) => Buffer.byteLength(chunk) <= 400)).toBe(true);
-    expect(result.values[0]).toBeGreaterThan(0);
-    expect(result.values[1]).toBeGreaterThan(0);
-    expect(result.values.reduce((sum, value) => sum + value * value, 0)).toBeCloseTo(1);
+    const result = await service({ batchSize: 2 }).embedDocuments(texts);
+
+    expect(http.mock.calls.filter(([url]) => url === config.authUrl)).toHaveLength(1);
+    const embeddingCalls = http.mock.calls.filter(([url]) => url === config.url);
+    expect(embeddingCalls.map(([, options]) => JSON.parse(options?.body as string).input))
+      .toEqual([texts.slice(0, 2), texts.slice(2, 4), texts.slice(4)]);
+    expect(result).toHaveLength(texts.length);
+    result.forEach((item, index) => {
+      const expected = Array<number>(1024).fill(0);
+      expected[index] = 1;
+      expect(item.values).toEqual(expected);
+    });
+  });
+
+  it.each(['document', 'query'] as const)('fails a rejected long %s without retrying, chunking or truncating it', async (kind) => {
+    const http = jest.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(token())
+      .mockImplementation(async () => new Response('', { status: 400 }));
+    const text = 'Русский текст, English text, 日本語, 😊\n'.repeat(300) + 'Конец';
+    const client = service({ batchSize: 1, maxRetries: 2 });
+    const result = 'document' === kind
+      ? client.embedDocument(text)
+      : client.embedQuery(text);
+
+    await expect(result).rejects.toThrow('HTTP 400');
+    expect(http.mock.calls.map(([url]) => url)).toEqual([config.authUrl, config.url]);
+    expect(JSON.parse(http.mock.calls[1][1]?.body as string)).toEqual({
+      model: 'Embeddings-2', input: [text],
+    });
   });
 
   it('does not start OAuth for an already aborted query', async () => {
@@ -439,26 +482,27 @@ describe('GigaChat embeddings', () => {
     expect(http).toHaveBeenCalledTimes(2);
   });
 
-  it('applies one query deadline across multiple UTF-8 chunk batches', async () => {
+  it('cancels one complete long query request without retrying', async () => {
     let entered!: () => void;
-    const secondBatch = new Promise<void>((resolve) => { entered = resolve; });
-    let batches = 0;
-    const http = jest.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
+    const started = new Promise<void>((resolve) => { entered = resolve; });
+    let requestSignal: AbortSignal | undefined;
+    const http = jest.spyOn(globalThis, 'fetch').mockImplementation(async (url, options) => {
       if (url === config.authUrl) return token();
-      batches += 1;
-      if (1 === batches) return vectors();
+      requestSignal = options?.signal as AbortSignal;
       entered();
       return new Promise<Response>(() => undefined);
     });
+    const text = 'Русский текст, English text, 日本語, 😊\n'.repeat(300) + 'Конец';
     const controller = new AbortController();
     const result = service({ batchSize: 1, maxRetries: 2 })
-      .embedQuery('я'.repeat(600), controller.signal);
+      .embedQuery(text, controller.signal);
     const rejected = expect(result).rejects.toMatchObject({ name: 'AbortError' });
-    await secondBatch;
+    await started;
+    expect(JSON.parse(http.mock.calls[1][1]?.body as string).input).toEqual([text]);
     controller.abort();
     await rejected;
-    expect(batches).toBe(2);
-    expect(http).toHaveBeenCalledTimes(3);
+    expect(requestSignal?.aborted).toBe(true);
+    expect(http.mock.calls.map(([url]) => url)).toEqual([config.authUrl, config.url]);
   });
 
   it('keeps an independent request timeout for indexing without a query signal', async () => {

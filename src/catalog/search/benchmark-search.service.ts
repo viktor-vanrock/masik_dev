@@ -91,7 +91,12 @@ export class BenchmarkSearchService {
   }
 
   async searchForInterviewerAgent(query: string, topK: number) {
-    const retrieval = await this.retrieve(query);
+    const normalizedQuery = query.trim();
+    if (!normalizedQuery) throw new Error('Retrieval query must not be empty');
+    const named = await this.repository.searchNamed(normalizedQuery, topK);
+    const retrieval = named.length
+      ? this.retrievalResult(named, 'postgres-name-v1', Date.now())
+      : await this.retrieve(normalizedQuery);
     return {
       retrieval_version: retrieval.retrievalVersion,
       candidates: retrieval.candidates.slice(0, topK).map((candidate) => ({

@@ -1,13 +1,15 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { Injectable, Logger } from '@nestjs/common';
+import { assertMutableConversation, isImportedDemoContext, lockConversation } from '@/conversations/conversation-access';
 import { PrismaService } from '@/prisma/prisma.service';
+import { BenchmarkJobsService } from './benchmark-jobs.service';
 import { apiError, stableStringify } from './job-contract';
 
 const LEASE_SECONDS = 120;
 const MAX_ATTEMPTS = 3;
 const MAX_RESULT_BYTES = 32 * 1024 * 1024;
 
-type ProductionStatus = 'accepted' | 'running' | 'succeeded' | 'failed';
+type ProductionStatus = 'accepted' | 'running' | 'succeeded' | 'failed' | 'cancelled';
 
 type ProductionRow = {
   job_id: string;
@@ -23,16 +25,21 @@ type ProductionRow = {
 export class ProductionJobsService {
   private readonly logger = new Logger(ProductionJobsService.name);
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(private readonly prisma: PrismaService, private readonly creatorJobs: BenchmarkJobsService) {}
 
   async getForOwner(sessionId: string, userId: string) {
     await this.assertOwner(sessionId, userId);
+    return this.getForSession(sessionId);
+  }
+
+  private async getForSession(sessionId: string) {
     const rows = await this.prisma.$queryRaw<ProductionRow[]>`
       SELECT id::text AS job_id, status, requested_count, selected_indices,
              progress->'generated_examples' AS generated_examples,
              CASE WHEN status = 'succeeded' THEN result->'examples' ELSE NULL END AS examples,
              CASE WHEN status = 'failed' THEN result->'error' ELSE NULL END AS error
       FROM benchmark_producer_jobs WHERE interview_session_id = ${sessionId}
+        AND EXISTS (SELECT 1 FROM conversations c WHERE c.id::text = benchmark_producer_jobs.interview_session_id AND c.is_deleted = false)
     `;
     const row = rows[0];
     if (!row) return {
@@ -57,21 +64,90 @@ export class ProductionJobsService {
   }
 
   async startForOwner(sessionId: string, userId: string, value: unknown) {
+    return this.start(sessionId, userId, value);
+  }
+
+  async cancelForSession(sessionId: string, jobId: string) {
+    const rows = await this.prisma.$queryRaw<Array<{ user_id: string }>>`
+      SELECT user_id FROM conversations WHERE id::text = ${sessionId} AND is_deleted = false
+    `;
+    if (!rows[0]) throw apiError(404, 'conversation_not_found', 'Conversation not found');
+    return this.cancelForOwner(sessionId, rows[0].user_id, jobId);
+  }
+
+  async cancelForOwner(sessionId: string, userId: string, jobId: string) {
+    await this.prisma.$transaction(async (tx) => {
+      const conversation = await lockConversation(tx, sessionId, userId);
+      assertMutableConversation(conversation);
+      if ('DEMO' === conversation.role) throw apiError(403, 'demo_execution_forbidden', 'DEMO requests cannot change generation');
+      // Revoke the lease atomically; a completed result survives a late cancellation.
+      await tx.$executeRaw`
+        UPDATE benchmark_producer_jobs SET status = 'cancelled', lease_token = NULL,
+          lease_expires_at = NULL, result = '{"status":"cancelled"}'::jsonb,
+          result_hash = NULL, progress = (COALESCE(progress, '{}'::jsonb) - 'result') ||
+            '{"phase":"cancelled"}'::jsonb, updated_at = now()
+        WHERE interview_session_id = ${sessionId} AND id = CAST(${jobId} AS uuid)
+          AND status IN ('accepted', 'running')
+      `;
+    });
+    const current = await this.getForOwner(sessionId, userId);
+    if (current.jobId !== jobId.toLowerCase()) throw apiError(409, 'job_changed', 'Generation has changed; refresh its status');
+    return current;
+  }
+
+  async getBySession(sessionId: string) {
+    const rows = await this.prisma.$queryRaw<Array<Record<string, unknown>>>`
+      SELECT id::text AS job_id, creator_job_id::text, status, requested_count AS num_tasks
+      FROM benchmark_producer_jobs WHERE interview_session_id = ${sessionId}
+        AND EXISTS (SELECT 1 FROM conversations c WHERE c.id::text = benchmark_producer_jobs.interview_session_id AND c.is_deleted = false)
+        AND creator_job_id = (SELECT id FROM benchmark_creator_jobs
+          WHERE interview_session_id = ${sessionId})
+    `;
+    return { job: rows[0] ?? null };
+  }
+
+  async accept(value: unknown) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+      throw apiError(422, 'invalid_production_request', 'Request body must be an object');
+    }
+    const body = value as Record<string, unknown>;
+    const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    if (typeof body.interview_session_id !== 'string' || !uuid.test(body.interview_session_id) ||
+        typeof body.creator_job_id !== 'string' || !uuid.test(body.creator_job_id)) {
+      throw apiError(422, 'invalid_production_request', 'Conversation and Inventor job UUIDs are required');
+    }
+    const result = await this.start(body.interview_session_id, null, { numTasks: body.numTasks, creatorJobId: body.creator_job_id }, true);
+    return { job_id: result.jobId, status: result.status, num_tasks: result.requestedCount };
+  }
+
+  private async start(sessionId: string, userId: string | null, value: unknown, internal = false) {
     const { requestedCount, creatorJobId, selectedIndices } = this.validateStart(value);
-    const jobId = randomUUID();
+    let jobId: string = randomUUID();
     await this.prisma.$transaction(async (tx) => {
       // Lock the conversation so concurrent starts cannot create two producer jobs.
-      const owners = await tx.$queryRaw<Array<{ id: string }>>`
-        SELECT id::text FROM conversations
-        WHERE id::text = ${sessionId} AND user_id = ${userId} FOR UPDATE
+      const owners = await tx.$queryRaw<Array<{
+        id: string; role: string; status: string; improvement_source: unknown; agent_context: unknown;
+      }>>`
+        SELECT c.id::text, c.status, c.improvement_source, c.agent_context, u.role
+        FROM conversations c JOIN users u ON u.id::text = c.user_id
+        WHERE c.id::text = ${sessionId} AND c.is_deleted = false AND (${userId}::text IS NULL OR c.user_id = ${userId}) FOR UPDATE OF c, u
       `;
       if (!owners[0]) throw apiError(404, 'conversation_not_found', 'Conversation not found');
+      if ('DEMO' === owners[0].role) {
+        throw apiError(403, 'demo_execution_forbidden', 'DEMO requests are saved without running production');
+      }
+      if (isImportedDemoContext(owners[0].agent_context)) {
+        throw apiError(409, 'demo_material_read_only', 'Prepared demo results cannot launch generation');
+      }
       const creators = await tx.$queryRaw<Array<{
         creator_job_id: string;
+        schema_version: string;
         brief: Record<string, unknown>;
+        num_tasks: number | null;
+        request_hash: string;
         examples: Record<string, unknown>[] | null;
       }>>`
-        SELECT id::text AS creator_job_id, brief, result->'examples' AS examples
+        SELECT id::text AS creator_job_id, schema_version, brief, num_tasks, request_hash, result->'examples' AS examples
         FROM benchmark_creator_jobs
         WHERE interview_session_id = ${sessionId} AND status = 'succeeded'
       `;
@@ -92,10 +168,26 @@ export class ProductionJobsService {
         throw apiError(422, 'invalid_production_count',
           `numTasks must be a multiple of the ${seedExamples.length} selected Inventor examples`);
       }
-      const existing = await tx.$queryRaw<Array<{ status: ProductionStatus }>>`
-        SELECT status FROM benchmark_producer_jobs WHERE interview_session_id = ${sessionId}
+      const existing = await tx.$queryRaw<Array<{
+        id: string; status: ProductionStatus; creator_job_id: string;
+        requested_count: number; selected_indices: number[];
+      }>>`
+        SELECT id::text, status, creator_job_id::text, requested_count, selected_indices
+        FROM benchmark_producer_jobs WHERE interview_session_id = ${sessionId}
       `;
-      if (existing[0] && existing[0].status !== 'failed') {
+      if (internal && existing[0]?.creator_job_id === creator.creator_job_id &&
+          existing[0].requested_count === requestedCount && !['failed', 'cancelled'].includes(existing[0].status) &&
+          JSON.stringify(existing[0].selected_indices) === JSON.stringify(indices)) {
+        jobId = existing[0].id;
+        return;
+      }
+      if (owners[0].improvement_source != null && 'completed' === owners[0].status) {
+        throw apiError(409, 'improvement_already_submitted', 'The improved Test has already been submitted');
+      }
+      if (owners[0].improvement_source != null) {
+        this.creatorJobs.assertImprovementMaterial(sessionId, owners[0].improvement_source, owners[0].agent_context, creator);
+      }
+      if (existing[0] && !['failed', 'cancelled'].includes(existing[0].status)) {
         throw apiError(409, 'production_already_started', 'Production is already running or completed');
       }
       if (existing[0]) {
@@ -110,7 +202,7 @@ export class ProductionJobsService {
             lease_token = NULL, lease_expires_at = NULL, attempt = 0,
             progress = NULL, progress_version = 0, result = NULL, result_hash = NULL,
             created_at = now(), updated_at = now()
-          WHERE interview_session_id = ${sessionId} AND status = 'failed'
+          WHERE interview_session_id = ${sessionId} AND status IN ('failed', 'cancelled')
         `;
       } else {
         await tx.$executeRaw`
@@ -129,7 +221,7 @@ export class ProductionJobsService {
     });
     this.logger.log({ event: 'producer.job.accepted', conversationId: sessionId,
       jobId, requestedCount });
-    return this.getForOwner(sessionId, userId);
+    return this.getForSession(sessionId);
   }
 
   async claim() {
@@ -148,6 +240,8 @@ export class ProductionJobsService {
           WHERE (status = 'accepted' OR
                 (status = 'running' AND lease_expires_at <= now()))
             AND attempt < ${MAX_ATTEMPTS}
+            AND EXISTS (SELECT 1 FROM conversations c JOIN users u ON u.id::text = c.user_id
+              WHERE c.id::text = benchmark_producer_jobs.interview_session_id AND c.is_deleted = false AND u.role <> 'DEMO')
           ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1
         )
         UPDATE benchmark_producer_jobs j
@@ -190,6 +284,8 @@ export class ProductionJobsService {
           progress_version = GREATEST(progress_version, ${version}), updated_at = now()
       WHERE id = CAST(${id} AS uuid) AND status = 'running'
         AND lease_token = CAST(${body.lease_token} AS uuid) AND lease_expires_at > now()
+        AND EXISTS (SELECT 1 FROM conversations c JOIN users u ON u.id::text = c.user_id
+          WHERE c.id::text = benchmark_producer_jobs.interview_session_id AND c.is_deleted = false AND u.role <> 'DEMO')
     `;
     if (!updated) throw apiError(409, 'lease_lost', 'Producer lease is no longer active');
     return { status: 'accepted' };
@@ -228,7 +324,10 @@ export class ProductionJobsService {
       }
     }
     const hash = createHash('sha256').update(stableStringify(result)).digest('hex');
-    const updated = await this.prisma.$executeRaw`
+    const updated = await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT c.id FROM conversations c JOIN benchmark_producer_jobs j
+        ON c.id::text = j.interview_session_id WHERE j.id = CAST(${id} AS uuid) AND c.is_deleted = false FOR UPDATE OF c`;
+      return tx.$executeRaw`
       UPDATE benchmark_producer_jobs
       SET status = ${result.status}, result = CAST(${JSON.stringify(result)} AS jsonb),
           result_hash = ${hash}, lease_expires_at = NULL,
@@ -237,9 +336,12 @@ export class ProductionJobsService {
               'succeeded' === result.status ? (result.examples as unknown[]).length : undefined })} AS jsonb)),
           updated_at = now()
       WHERE id = CAST(${id} AS uuid) AND lease_token = CAST(${body.lease_token} AS uuid)
+        AND EXISTS (SELECT 1 FROM conversations c JOIN users u ON u.id::text = c.user_id
+          WHERE c.id::text = benchmark_producer_jobs.interview_session_id AND c.is_deleted = false AND u.role <> 'DEMO')
         AND ((status = 'running' AND lease_expires_at > now()) OR
              (status IN ('succeeded', 'failed') AND result_hash = ${hash}))
     `;
+    });
     if (!updated) throw apiError(409, 'lease_lost', 'Lease lost or result differs from saved result');
     this.logger.log({ event: 'producer.job.complete', jobId: id, status: result.status,
       examplesCount: Array.isArray(result.examples) ? result.examples.length : 0 });
@@ -249,7 +351,7 @@ export class ProductionJobsService {
   private async assertOwner(sessionId: string, userId: string) {
     const rows = await this.prisma.$queryRaw<Array<{ id: string }>>`
       SELECT id::text FROM conversations
-      WHERE id::text = ${sessionId} AND user_id = ${userId}
+      WHERE id::text = ${sessionId} AND is_deleted = false AND user_id = ${userId}
     `;
     if (!rows[0]) throw apiError(404, 'conversation_not_found', 'Conversation not found');
   }

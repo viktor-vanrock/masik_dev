@@ -84,6 +84,27 @@ function clone<T>(value: T): T {
 }
 
 describe('Benchmark integration contract v1', () => {
+  it.each([undefined, null, 'Другое: размер зависит от конфигурации', 'x'.repeat(2000)])(
+    'preserves optional text sizes without changing numeric statistics: %j',
+    (sizeDescription) => {
+      const spec = clone(specification);
+      Object.assign(spec, { sizeDescription });
+      Object.assign(spec.datasetSubsamples[0], { sizeDescription });
+      const message = envelope(BENCHMARK_MESSAGE_TYPES.testCreateRequested, { testId: IDS.test, specification: spec });
+      expect(parseBenchmarkIntegrationMessageV1(message)).toBe(message);
+      expect(spec.sizeInSamples).toBe(10);
+    }
+  );
+
+  it.each([123, {}, 'x'.repeat(2001)])('rejects an invalid text size %j in Tests and subsamples', (sizeDescription) => {
+    for (const nested of [false, true]) {
+      const spec = clone(specification);
+      Object.assign(nested ? spec.datasetSubsamples[0] : spec, { sizeDescription });
+      const message = envelope(BENCHMARK_MESSAGE_TYPES.testCreateRequested, { testId: IDS.test, specification: spec });
+      expect(() => parseBenchmarkIntegrationMessageV1(message)).toThrow(/sizeDescription/);
+    }
+  });
+
   it.each([
     [
       BENCHMARK_MESSAGE_TYPES.suiteCreateRequested,
@@ -232,6 +253,10 @@ describe('Benchmark integration contract v1', () => {
         sourceEventId: IDS.causation,
         reason: 'metric_result_created',
       },
+    ],
+    [
+      BENCHMARK_MESSAGE_TYPES.testSpecificationUnlockRequested,
+      { testId: IDS.test, sourceEventId: IDS.causation, reason: 'metric_results_deleted' },
     ],
     [
       BENCHMARK_MESSAGE_TYPES.testSnapshot,

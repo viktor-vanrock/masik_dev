@@ -46,6 +46,7 @@ export class BenchmarkSearchDocumentBuilder {
     this.add(sections, 'Task type', this.dictionary(source.taskType));
     this.add(sections, 'Language', this.dictionary(source.language));
     this.add(sections, 'Difficulty', this.dictionary(source.difficulty));
+    if (source.isBanking) this.add(sections, 'Catalog classification', 'Банковский сет / Banking set');
     this.add(
       sections,
       'Subgroups',

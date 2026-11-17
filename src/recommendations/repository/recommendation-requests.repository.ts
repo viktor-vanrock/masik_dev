@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { publishedCatalogEntryWhere } from '@/catalog/catalog-entry/catalog-entry.visibility';
+import { assertMutableConversation, lockConversation } from '@/conversations/conversation-access';
 import {
   ConversationStatus,
   RecommendationRequest,
@@ -28,12 +29,9 @@ implements IRecommendationRequestsRepository
   createPending(
     data: CreatePendingRecommendationRequestInput
   ): Promise<RecommendationRequest> {
-    return this.prisma.recommendationRequest.create({
-      data: {
-        ...data,
-        attemptCount: 1,
-        maxAttempts: 1,
-      },
+    return this.prisma.$transaction(async (tx) => {
+      assertMutableConversation(await lockConversation(tx, data.conversationId));
+      return tx.recommendationRequest.create({ data: { ...data, attemptCount: 1, maxAttempts: 1 } });
     });
   }
 
@@ -48,6 +46,7 @@ implements IRecommendationRequestsRepository
       if (!pending) {
         throw new Error(`Recommendation request not found: "${data.id}"`);
       }
+      assertMutableConversation(await lockConversation(transaction, pending.conversationId));
       if (RecommendationRequestStatus.pending !== pending.status) {
         throw new Error(
           `Recommendation request "${data.id}" is already ${pending.status}`
@@ -156,16 +155,17 @@ implements IRecommendationRequestsRepository
   fail(
     data: FailRecommendationRequestInput
   ): Promise<RecommendationRequest> {
-    return this.prisma.recommendationRequest.update({
-      where: { id: data.id },
-      data: {
+    return this.prisma.$transaction(async (tx) => {
+      const request = await tx.recommendationRequest.findUniqueOrThrow({ where: { id: data.id }, select: { conversationId: true } });
+      assertMutableConversation(await lockConversation(tx, request.conversationId));
+      return tx.recommendationRequest.update({ where: { id: data.id }, data: {
         status: RecommendationRequestStatus.failed,
         errorCode: data.errorCode,
         errorMessage: data.errorMessage,
         retryable: data.retryable,
         nextRetryAt: null,
         completedAt: new Date(),
-      },
+      } });
     });
   }
 

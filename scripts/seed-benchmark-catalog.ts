@@ -7,6 +7,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
 import { CreateBenchmarkTestDto } from '@/catalog/benchmark-test/dto/createBenchmarkTest.dto';
+import { localizeTaxonomyRef, TaxonomyGroup } from '@/catalog/settings/taxonomy-labels';
 
 type DictionaryItem = { name: string; nameEn: string; macroGroup?: string; domain?: string };
 type SourceTest = Record<string, unknown> & {
@@ -118,6 +119,7 @@ export function mapTest(test: SourceTest, suiteId: string, maps: IdMaps): Create
     'difficultyCalculationComment',
     'gigaMetricsCodebaseUrl',
     'isGenerated',
+    'isBanking',
     'jiraTicketId',
     'examples',
     'references',
@@ -298,12 +300,13 @@ async function main(): Promise<void> {
             : undefined;
       const parentField = type === 'SubGroup' ? 'macroGroupId' : 'domainId';
       let row = existing.find(
-        (row) => key(row.name) === key(item.name) && (!parentId || row.parentId === parentId)
+        (row) => [row.name, row.nameEn].some((name) => key(name) === key(item.name) || key(name) === key(item.nameEn)) && (!parentId || row.parentId === parentId)
       );
       if (!row) {
+        const group = ({ MacroGroup: 'macroGroups', SubGroup: 'subGroups', AbilityTaxon: 'abilityTaxons' } as Partial<Record<string, TaxonomyGroup>>)[type];
+        const names = { name: text(item.name), nameEn: text(item.nameEn) };
         row = await request(catalog, `/catalog/settings/${path}`, 'POST', {
-          name: text(item.name),
-          nameEn: text(item.nameEn),
+          ...(group ? localizeTaxonomyRef(group, names) : names),
           ...(parentId ? { [parentField]: parentId } : {}),
         });
         existing.push(row!);
@@ -363,6 +366,7 @@ async function main(): Promise<void> {
       const expected = {
         ...JSON.parse(JSON.stringify(body)),
         metrics: undefined,
+        isBanking: undefined,
         metricIds: body.metrics!.map((name) => metrics.find((row) => row.name === name)!.id),
       };
       for (const [field, value] of Object.entries(expected)) {
@@ -378,13 +382,19 @@ async function main(): Promise<void> {
           `Test was rejected by moderation: ${test.name}. Seed will not override that decision.`
         );
       }
+      if (body.isBanking !== undefined && catalogTest.isBanking !== body.isBanking) {
+        await request(catalog, `/catalog/entries/${stored.id}/classification`, 'PATCH', {
+          isBanking: body.isBanking,
+        });
+      }
       if (catalogTest.validationStatus !== 'published') {
         await request(catalog, `/catalog/entries/${stored.id}/moderation`, 'PATCH', {
           status: 'published',
         });
       }
       const visible = await request(catalog, `/benchmark-tests/${stored.id}`);
-      if (visible.id !== stored.id || visible.name !== body.name)
+      if (visible.id !== stored.id || visible.name !== body.name ||
+        (body.isBanking !== undefined && visible.isBanking !== body.isBanking))
         throw new Error(`Public Test is inconsistent: ${test.name}`);
       console.log(`Verified: ${test.name}`);
     }

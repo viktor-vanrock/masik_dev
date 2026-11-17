@@ -129,6 +129,7 @@ describe('External Benchmark/Test projection reads (e2e)', () => {
           language: 'Russian',
           difficulty: 'Hard',
           sizeInSamples: 100,
+          sizeDescription: 'Другое: 100 медицинских кейсов',
           medianSampleSizeWords: 20,
           validationStatus: BenchmarkValidationStatus.published,
           taxonomy: {
@@ -183,6 +184,19 @@ describe('External Benchmark/Test projection reads (e2e)', () => {
         filters: { validationStatus: BenchmarkValidationStatus.rejected },
       })
     ).resolves.toMatchObject({ total: 0, data: [] });
+  });
+
+  it('exposes and filters the catalog banking flag independently of taxonomy and suite', async () => {
+    await prisma.catalogEntry.update({ where: { testId: publishedTestId }, data: { isBanking: true } });
+    for (const [isBanking, id] of [[true, publishedTestId], [false, secondPublishedTestId]] as const) {
+      await expect(externalTests.search({ filters: { isBanking } })).resolves.toMatchObject({
+        total: 1, data: [{ id, isBanking, benchmark: { id: suiteId } }],
+      });
+      await expect(externalTests.findById(id)).resolves.toMatchObject({ id, isBanking });
+    }
+    await expect(externalTests.getFieldValues(ExternalBenchmarkTestField.IsBanking)).resolves.toEqual({
+      field: 'isBanking', values: [false, true],
+    });
   });
 
   it('serves projections through the authenticated external HTTP contract', async () => {
@@ -329,6 +343,7 @@ describe('External Benchmark/Test projection reads (e2e)', () => {
           },
         ],
         sizeInSamples: 100,
+        sizeDescription: 'Другое: 100 медицинских кейсов',
         medianSampleSizeWords: 20,
         confidenceScore: 0.95,
         confidentialityLevel: 'internal',

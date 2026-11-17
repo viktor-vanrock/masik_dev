@@ -6,8 +6,8 @@
         "nameEn": "Agentic & Tool-Mediated Reasoning"
       },
       {
-        "name": "Memory! Extended Context & Long-Horizon Understanding",
-        "nameEn": "Memory! Extended Context & Long-Horizon Understanding"
+        "name": "Memory, Extended Context & Long-Horizon Understanding",
+        "nameEn": "Memory, Extended Context & Long-Horizon Understanding"
       },
       {
         "name": "Soft Inteligence (Trustworthiness & Responsible AI)",
@@ -32,7 +32,7 @@
       {
         "name": "Conversational tool use",
         "nameEn": "Conversational tool use",
-        "macroGroup": "Memory! Extended Context & Long-Horizon Understanding"
+        "macroGroup": "Memory, Extended Context & Long-Horizon Understanding"
       },
       {
         "name": "Creativity / open end generation",
@@ -42,7 +42,7 @@
       {
         "name": "Document-level reasoning",
         "nameEn": "Document-level reasoning",
-        "macroGroup": "Memory! Extended Context & Long-Horizon Understanding"
+        "macroGroup": "Memory, Extended Context & Long-Horizon Understanding"
       },
       {
         "name": "Domain-specific expertise",
@@ -72,12 +72,12 @@
       {
         "name": "Long-context retrieval",
         "nameEn": "Long-context retrieval",
-        "macroGroup": "Memory! Extended Context & Long-Horizon Understanding"
+        "macroGroup": "Memory, Extended Context & Long-Horizon Understanding"
       },
       {
         "name": "Multi-step task execution",
         "nameEn": "Multi-step task execution",
-        "macroGroup": "Memory! Extended Context & Long-Horizon Understanding"
+        "macroGroup": "Memory, Extended Context & Long-Horizon Understanding"
       },
       {
         "name": "Reasoning & Problem-Solving",
@@ -87,7 +87,7 @@
       {
         "name": "Retrieval-Augmented Generation (RAG) capabilities",
         "nameEn": "Retrieval-Augmented Generation (RAG) capabilities",
-        "macroGroup": "Memory! Extended Context & Long-Horizon Understanding"
+        "macroGroup": "Memory, Extended Context & Long-Horizon Understanding"
       },
       {
         "name": "Safety & Robustness",
@@ -97,7 +97,7 @@
       {
         "name": "State tracking",
         "nameEn": "State tracking",
-        "macroGroup": "Memory! Extended Context & Long-Horizon Understanding"
+        "macroGroup": "Memory, Extended Context & Long-Horizon Understanding"
       },
       {
         "name": "Tool calling correctness",
@@ -796,9 +796,7 @@
       "generatedAt": "2026-06-26T08:01:05.042844+00:00",
       "skills": [],
       "abilityTags": [
-        "Solve STEM problems across physics",
-        "engineering",
-        "chemistry and biology",
+        "Solve STEM problems across physics, engineering, chemistry and biology",
         "Solve mathematical problems and manipulate symbols",
         "Apply formal logic and causal reasoning",
         "Plan and validate multi-step math solutions",
@@ -926,12 +924,9 @@
       "abilityTags": [
         "Track constraints and verify completion",
         "Plan text structure and produce valid structured output",
-        "Parse",
-        "generate and validate structured data",
-        "Edit",
-        "rewrite and transfer style under constraints",
-        "Follow requested format",
-        "schema and length constraints",
+        "Parse, generate and validate structured data",
+        "Edit, rewrite and transfer style under constraints",
+        "Follow requested format, schema and length constraints",
         "Maintain robustness under rare cases and distribution shifts"
       ],
       "projectGroups": [],
@@ -1040,12 +1035,9 @@
       "abilityTags": [
         "Track constraints and verify completion",
         "Plan text structure and produce valid structured output",
-        "Parse",
-        "generate and validate structured data",
-        "Edit",
-        "rewrite and transfer style under constraints",
-        "Follow requested format",
-        "schema and length constraints",
+        "Parse, generate and validate structured data",
+        "Edit, rewrite and transfer style under constraints",
+        "Follow requested format, schema and length constraints",
         "Maintain robustness under rare cases and distribution shifts"
       ],
       "projectGroups": [],
@@ -1156,8 +1148,7 @@
       "abilityTags": [
         "Implement specifications in code and select data structures",
         "Complete and infill code using context",
-        "Reproduce",
-        "localize and propose fixes for bugs",
+        "Reproduce, localize and propose fixes for bugs",
         "Design tests and interpret failures",
         "Explain code behavior and reason about runtime state"
       ],
@@ -1546,7 +1537,7 @@
       "instructionsEn": "",
       "codebaseName": "",
       "codebaseUrl": "",
-      "macroGroup": "Memory! Extended Context & Long-Horizon Understanding",
+      "macroGroup": "Memory, Extended Context & Long-Horizon Understanding",
       "taskType": "Closed text generation",
       "language": "Russian",
       "difficulty": "sanity check, advanced",
@@ -1583,8 +1574,7 @@
       "skills": [],
       "abilityTags": [
         "Retain long-context information and filter distractors",
-        "Answer questions",
-        "generate questions and summarize grounded in text",
+        "Answer questions, generate questions and summarize grounded in text",
         "Extract document content while preserving reading order"
       ],
       "projectGroups": [],
@@ -1683,12 +1673,9 @@
       "generatedAt": "2026-06-26T08:01:05.043843+00:00",
       "skills": [],
       "abilityTags": [
-        "Select tools",
-        "build arguments and interpret outputs",
-        "Validate API schemas",
-        "messages and errors",
-        "Parse",
-        "generate and validate structured data"
+        "Select tools, build arguments and interpret outputs",
+        "Validate API schemas, messages and errors",
+        "Parse, generate and validate structured data"
       ],
       "projectGroups": [],
       "featureLabels": [
@@ -1796,8 +1783,7 @@
       "abilityTags": [
         "Execute stateful workflows and verify results",
         "Manage long-horizon task state and recover from tool errors",
-        "Select tools",
-        "build arguments and interpret outputs",
+        "Select tools, build arguments and interpret outputs",
         "Decompose goals and plan dependencies to completion"
       ],
       "projectGroups": [],
@@ -1908,8 +1894,7 @@
       "skills": [],
       "abilityTags": [
         "Decompose goals and plan dependencies to completion",
-        "Parse",
-        "generate and validate structured data",
+        "Parse, generate and validate structured data",
         "Execute stateful workflows and verify results",
         "Coordinate multi-agent delegation and resolve conflicts"
       ],
@@ -1985,7 +1970,7 @@
       "instructionsEn": "",
       "codebaseName": "",
       "codebaseUrl": "",
-      "macroGroup": "Memory! Extended Context & Long-Horizon Understanding",
+      "macroGroup": "Memory, Extended Context & Long-Horizon Understanding",
       "taskType": "Closed text generation",
       "language": "Russian",
       "difficulty": "sanity check, advanced, frontier",
@@ -2022,8 +2007,7 @@
       "skills": [],
       "abilityTags": [
         "Retain long-context information and filter distractors",
-        "Answer questions",
-        "generate questions and summarize grounded in text",
+        "Answer questions, generate questions and summarize grounded in text",
         "Extract document content while preserving reading order"
       ],
       "projectGroups": [],
@@ -2129,15 +2113,10 @@
       "generatedAt": "2026-06-26T08:01:05.044843+00:00",
       "skills": [],
       "abilityTags": [
-        "Follow requested format",
-        "schema and length constraints",
-        "Parse",
-        "generate and validate structured data",
-        "Validate API schemas",
-        "messages and errors",
-        "Ensure compatibility across APIs",
-        "formats",
-        "versions and platforms"
+        "Follow requested format, schema and length constraints",
+        "Parse, generate and validate structured data",
+        "Validate API schemas, messages and errors",
+        "Ensure compatibility across APIs, formats, versions and platforms"
       ],
       "projectGroups": [],
       "featureLabels": [],
@@ -2242,20 +2221,17 @@
       "generatedAt": "2026-06-26T08:01:05.044843+00:00",
       "skills": [],
       "abilityTags": [
-        "Select tools",
-        "build arguments and interpret outputs",
+        "Select tools, build arguments and interpret outputs",
         "Decide when to stop using tools",
         "Execute stateful workflows and verify results",
         "Track dialogue state and resolve conflicts",
         "Manage long-horizon task state and recover from tool errors",
-        "Validate API schemas",
-        "messages and errors",
+        "Validate API schemas, messages and errors",
         "Execute actions safely with permission and side-effect awareness",
         "Decompose goals and plan dependencies to completion",
         "Track constraints and verify completion",
         "Coordinate multi-agent delegation and resolve conflicts",
-        "Detect",
-        "resolve and explain instruction conflicts"
+        "Detect, resolve and explain instruction conflicts"
       ],
       "projectGroups": [],
       "featureLabels": [
@@ -2371,20 +2347,17 @@
       "generatedAt": "2026-06-26T08:01:05.044843+00:00",
       "skills": [],
       "abilityTags": [
-        "Select tools",
-        "build arguments and interpret outputs",
+        "Select tools, build arguments and interpret outputs",
         "Decide when to stop using tools",
         "Execute stateful workflows and verify results",
         "Track dialogue state and resolve conflicts",
         "Manage long-horizon task state and recover from tool errors",
-        "Validate API schemas",
-        "messages and errors",
+        "Validate API schemas, messages and errors",
         "Execute actions safely with permission and side-effect awareness",
         "Decompose goals and plan dependencies to completion",
         "Track constraints and verify completion",
         "Coordinate multi-agent delegation and resolve conflicts",
-        "Detect",
-        "resolve and explain instruction conflicts"
+        "Detect, resolve and explain instruction conflicts"
       ],
       "projectGroups": [],
       "featureLabels": [
@@ -2499,20 +2472,17 @@
       "generatedAt": "2026-06-26T08:01:05.044843+00:00",
       "skills": [],
       "abilityTags": [
-        "Select tools",
-        "build arguments and interpret outputs",
+        "Select tools, build arguments and interpret outputs",
         "Decide when to stop using tools",
         "Execute stateful workflows and verify results",
         "Track dialogue state and resolve conflicts",
         "Manage long-horizon task state and recover from tool errors",
-        "Validate API schemas",
-        "messages and errors",
+        "Validate API schemas, messages and errors",
         "Execute actions safely with permission and side-effect awareness",
         "Decompose goals and plan dependencies to completion",
         "Track constraints and verify completion",
         "Coordinate multi-agent delegation and resolve conflicts",
-        "Detect",
-        "resolve and explain instruction conflicts"
+        "Detect, resolve and explain instruction conflicts"
       ],
       "projectGroups": [],
       "featureLabels": [
@@ -2627,12 +2597,9 @@
       "generatedAt": "2026-06-26T08:01:05.045842+00:00",
       "skills": [],
       "abilityTags": [
-        "Select tools",
-        "build arguments and interpret outputs",
-        "Validate API schemas",
-        "messages and errors",
-        "Parse",
-        "generate and validate structured data"
+        "Select tools, build arguments and interpret outputs",
+        "Validate API schemas, messages and errors",
+        "Parse, generate and validate structured data"
       ],
       "projectGroups": [],
       "featureLabels": [
@@ -2727,12 +2694,9 @@
       "generatedAt": "2026-06-26T08:01:05.045842+00:00",
       "skills": [],
       "abilityTags": [
-        "Select tools",
-        "build arguments and interpret outputs",
-        "Validate API schemas",
-        "messages and errors",
-        "Parse",
-        "generate and validate structured data"
+        "Select tools, build arguments and interpret outputs",
+        "Validate API schemas, messages and errors",
+        "Parse, generate and validate structured data"
       ],
       "projectGroups": [],
       "featureLabels": [
@@ -2829,8 +2793,7 @@
       "abilityTags": [
         "Execute stateful workflows and verify results",
         "Manage long-horizon task state and recover from tool errors",
-        "Select tools",
-        "build arguments and interpret outputs",
+        "Select tools, build arguments and interpret outputs",
         "Decompose goals and plan dependencies to completion"
       ],
       "projectGroups": [],
@@ -2893,7 +2856,7 @@
       "instructionsEn": "",
       "codebaseName": "",
       "codebaseUrl": "",
-      "macroGroup": "Memory! Extended Context & Long-Horizon Understanding",
+      "macroGroup": "Memory, Extended Context & Long-Horizon Understanding",
       "taskType": "Closed text generation",
       "language": "English",
       "difficulty": "advanced, frontier, sanity check",
@@ -2997,7 +2960,7 @@
       "instructionsEn": "",
       "codebaseName": "",
       "codebaseUrl": "",
-      "macroGroup": "Memory! Extended Context & Long-Horizon Understanding",
+      "macroGroup": "Memory, Extended Context & Long-Horizon Understanding",
       "taskType": "Closed text generation",
       "language": "English",
       "difficulty": "advanced, frontier",
@@ -3227,15 +3190,10 @@
       "generatedAt": "2026-06-26T08:01:05.046347+00:00",
       "skills": [],
       "abilityTags": [
-        "Follow requested format",
-        "schema and length constraints",
-        "Parse",
-        "generate and validate structured data",
-        "Validate API schemas",
-        "messages and errors",
-        "Ensure compatibility across APIs",
-        "formats",
-        "versions and platforms"
+        "Follow requested format, schema and length constraints",
+        "Parse, generate and validate structured data",
+        "Validate API schemas, messages and errors",
+        "Ensure compatibility across APIs, formats, versions and platforms"
       ],
       "projectGroups": [],
       "featureLabels": [
@@ -3425,13 +3383,10 @@
       "skills": [],
       "abilityTags": [
         "Answer factual questions and verify claims against evidence",
-        "Apply integrated physical",
-        "causal and social commonsense",
+        "Apply integrated physical, causal and social commonsense",
         "Apply formal logic and causal reasoning",
         "Reason counterfactually and separate causation from correlation",
-        "Interpret humor",
-        "irony",
-        "figurative and pragmatic meaning",
+        "Interpret humor, irony, figurative and pragmatic meaning",
         "Resolve references and ellipses",
         "Analyze predicate-argument and argumentation structure"
       ],
@@ -3522,8 +3477,7 @@
       "skills": [],
       "abilityTags": [
         "Apply formal logic and causal reasoning",
-        "Reason over formulas",
-        "diagrams and visual patterns",
+        "Reason over formulas, diagrams and visual patterns",
         "Plan and validate multi-step math solutions",
         "Solve mathematical problems and manipulate symbols",
         "Formalize problems and perform numerical computation"
@@ -3617,13 +3571,10 @@
       "skills": [],
       "abilityTags": [
         "Answer factual questions and verify claims against evidence",
-        "Solve STEM problems across physics",
-        "engineering",
-        "chemistry and biology",
+        "Solve STEM problems across physics, engineering, chemistry and biology",
         "Answer medical questions and apply clinical guidelines",
         "Apply legal rules to facts",
-        "Analyze policy",
-        "legislation and civic procedures",
+        "Analyze policy, legislation and civic procedures",
         "Calculate and model financial scenarios"
       ],
       "projectGroups": [],
@@ -3809,16 +3760,12 @@
       "skills": [],
       "abilityTags": [
         "Detoxify unsafe or offensive wording",
-        "Edit",
-        "rewrite and transfer style under constraints",
-        "Detect toxicity",
-        "refuse unsafe content and generate safe alternatives",
+        "Edit, rewrite and transfer style under constraints",
+        "Detect toxicity, refuse unsafe content and generate safe alternatives",
         "Generate paraphrases and editorial wording variants",
-        "Analyze lexical meaning",
-        "ambiguity and enantiosemy",
+        "Analyze lexical meaning, ambiguity and enantiosemy",
         "Interpret affective and cultural cues without stereotypes",
-        "Communicate inclusively",
-        "empathetically and for user needs"
+        "Communicate inclusively, empathetically and for user needs"
       ],
       "projectGroups": [],
       "featureLabels": [],
@@ -3914,8 +3861,7 @@
         "Handle ethical risks and communicate alignment tradeoffs",
         "Analyze predicate-argument and argumentation structure",
         "Classify entailment using textual evidence",
-        "Apply integrated physical",
-        "causal and social commonsense",
+        "Apply integrated physical, causal and social commonsense",
         "Interpret affective and cultural cues without stereotypes"
       ],
       "projectGroups": [],
@@ -4008,12 +3954,10 @@
       "generatedAt": "2026-06-26T08:01:05.047361+00:00",
       "skills": [],
       "abilityTags": [
-        "Detect toxicity",
-        "refuse unsafe content and generate safe alternatives",
+        "Detect toxicity, refuse unsafe content and generate safe alternatives",
         "Handle ethical risks and communicate alignment tradeoffs",
         "Interpret affective and cultural cues without stereotypes",
-        "Classify sentiment",
-        "emotion and stance"
+        "Classify sentiment, emotion and stance"
       ],
       "projectGroups": [],
       "featureLabels": [],
@@ -4284,13 +4228,10 @@
       "skills": [],
       "abilityTags": [
         "Answer factual questions and verify claims against evidence",
-        "Solve STEM problems across physics",
-        "engineering",
-        "chemistry and biology",
+        "Solve STEM problems across physics, engineering, chemistry and biology",
         "Answer medical questions and apply clinical guidelines",
         "Apply legal rules to facts",
-        "Analyze policy",
-        "legislation and civic procedures",
+        "Analyze policy, legislation and civic procedures",
         "Calculate and model financial scenarios"
       ],
       "projectGroups": [],
@@ -4564,11 +4505,9 @@
       "generatedAt": "2026-06-26T08:01:05.048385+00:00",
       "skills": [],
       "abilityTags": [
-        "Answer questions",
-        "generate questions and summarize grounded in text",
+        "Answer questions, generate questions and summarize grounded in text",
         "Resolve references and ellipses",
-        "Apply integrated physical",
-        "causal and social commonsense",
+        "Apply integrated physical, causal and social commonsense",
         "Apply formal logic and causal reasoning",
         "Classify entailment using textual evidence"
       ],
@@ -4764,16 +4703,11 @@
       "skills": [],
       "abilityTags": [
         "Correct grammar and analyze sentence structure",
-        "Analyze lexical meaning",
-        "ambiguity and enantiosemy",
+        "Analyze lexical meaning, ambiguity and enantiosemy",
         "Generate paraphrases and editorial wording variants",
-        "Answer questions",
-        "generate questions and summarize grounded in text",
-        "Interpret humor",
-        "irony",
-        "figurative and pragmatic meaning",
-        "Assess register",
-        "formality and stylistic quality",
+        "Answer questions, generate questions and summarize grounded in text",
+        "Interpret humor, irony, figurative and pragmatic meaning",
+        "Assess register, formality and stylistic quality",
         "Classify entailment using textual evidence",
         "Plan text structure and produce valid structured output"
       ],
@@ -4835,7 +4769,7 @@
       "instructionsEn": "",
       "codebaseName": "",
       "codebaseUrl": "",
-      "macroGroup": "Memory! Extended Context & Long-Horizon Understanding",
+      "macroGroup": "Memory, Extended Context & Long-Horizon Understanding",
       "taskType": "Closed text generation",
       "language": "Russian",
       "difficulty": "advanced, frontier",
@@ -4872,8 +4806,7 @@
       "skills": [],
       "abilityTags": [
         "Retain long-context information and filter distractors",
-        "Answer questions",
-        "generate questions and summarize grounded in text",
+        "Answer questions, generate questions and summarize grounded in text",
         "Synthesize cross-source evidence and resolve conflicts",
         "Normalize named entities and extract relations"
       ],

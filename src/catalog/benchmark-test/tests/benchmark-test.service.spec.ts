@@ -110,4 +110,83 @@ describe('BenchmarkTestService', () => {
       abilityTags: ['math'],
     });
   });
+
+  it('canonicalizes only UUID references for create and update, including mixed-case duplicates', async () => {
+    const id = 'abcdef01-abcd-4abc-8abc-abcdefabcdef';
+    const upper = id.toUpperCase();
+    const fields = { suiteId: upper, macroGroupId: upper, taskTypeId: upper, languageId: upper, difficultyId: upper,
+      subGroupIds: [upper, id], abilityTaxonIds: [upper, id], domainIds: [upper, id], subdomainIds: [upper, id],
+      modalityIds: [upper, id], capabilityIds: [upper, id], skills: ['Case Sensitive'], abilityTags: ['Custom Tag'], metrics: ['Custom Metric'] };
+    await service.createBenchmark({ ...fields, name: 'Test', nameEn: 'Test', description: 'Description' });
+    await service.updateBenchmarkById('test-id', fields);
+    const expected = { suiteId: id, macroGroupId: id, taskTypeId: id, languageId: id, difficultyId: id,
+      subGroupIds: [id], abilityTaxonIds: [id], domainIds: [id], subdomainIds: [id], modalityIds: [id], capabilityIds: [id],
+      skills: ['Case Sensitive'], abilityTags: ['Custom Tag'], metrics: ['Custom Metric'] };
+    expect(remoteWrites.createTest).toHaveBeenLastCalledWith(expect.objectContaining(expected), undefined);
+    expect(remoteWrites.updateTest).toHaveBeenLastCalledWith('test-id', expect.objectContaining(expected));
+    await service.updateBenchmarkById('test-id', { macroGroupId: null, difficultyId: null });
+    expect(remoteWrites.updateTest).toHaveBeenLastCalledWith('test-id', expect.objectContaining({ macroGroupId: null, difficultyId: null }));
+  });
+
+  it('resolves Russian and English names to the same UUIDs and removes import aliases', async () => {
+    settings.getAll.mockResolvedValue({ taxonomy: {
+      macroGroups: [{ id: 'macro-id', name: 'Text Foundational Capabilities', nameEn: 'Text Foundational Capabilities' }],
+      subGroups: [{ id: 'sub-id', name: 'Knowledge & Comprehension', nameEn: 'Knowledge & Comprehension', macroGroupId: 'macro-id' }],
+      abilityTaxons: [{ id: 'taxon-id', name: 'Code review', nameEn: 'Code review' }],
+    } });
+    for (const macroGroup of ['Text Foundational Capabilities', 'Базовые текстовые способности']) {
+      await service.updateBenchmarkById('test-id', {
+        macroGroup,
+        subGroups: ['Знания и понимание'],
+        abilityTaxons: ['Ревью кода'],
+        abilityTags: ['Анализировать юридические положения и обязательства'],
+      });
+      expect(remoteWrites.updateTest).toHaveBeenLastCalledWith('test-id', expect.objectContaining({
+        macroGroupId: 'macro-id', subGroupIds: ['sub-id'], abilityTaxonIds: ['taxon-id'],
+        abilityTags: ['Analyze legal clauses and obligations'],
+      }));
+      const body = remoteWrites.updateTest.mock.calls.at(-1)![1];
+      expect(body).not.toHaveProperty('macroGroup');
+      expect(body).not.toHaveProperty('subGroups');
+      expect(body).not.toHaveProperty('abilityTaxons');
+    }
+  });
+
+  it('rejects unknown, conflicting and wrong-parent names before queueing a write', async () => {
+    settings.getAll.mockResolvedValue({ taxonomy: {
+      macroGroups: [{ id: 'a', name: 'Text Foundational Capabilities', nameEn: 'Text Foundational Capabilities' }],
+      subGroups: [{ id: 'sub', name: 'Knowledge & Comprehension', nameEn: 'Knowledge & Comprehension', macroGroupId: 'other' }],
+      abilityTaxons: [],
+    } });
+    await expect(service.updateBenchmarkById('test', { macroGroup: 'missing' })).rejects.toThrow('Unknown or ambiguous');
+    await expect(service.updateBenchmarkById('test', { macroGroup: 'Базовые текстовые способности', macroGroupId: 'different' })).rejects.toThrow('Conflicting');
+    await expect(service.updateBenchmarkById('test', { macroGroupId: 'a', subGroups: ['Знания и понимание'] })).rejects.toThrow('Unknown or ambiguous');
+    expect(remoteWrites.updateTest).not.toHaveBeenCalled();
+  });
+
+  it('uses current macro group for a subgroup-only patch and can clear arrays', async () => {
+    projection.findById.mockResolvedValue({ macroGroup: { id: 'parent' } });
+    settings.getAll.mockResolvedValue({ taxonomy: {
+      macroGroups: [], abilityTaxons: [], subGroups: [
+        { id: 'sub', name: 'Knowledge & Comprehension', nameEn: 'Knowledge & Comprehension', macroGroupId: 'parent' },
+      ],
+    } });
+    await service.updateBenchmarkById('test', { subGroups: ['Знания и понимание'] });
+    expect(remoteWrites.updateTest).toHaveBeenLastCalledWith('test', expect.objectContaining({ subGroupIds: ['sub'] }));
+    await service.updateBenchmarkById('test', { subGroups: [], abilityTaxons: [], macroGroup: null });
+    expect(remoteWrites.updateTest).toHaveBeenLastCalledWith('test', expect.objectContaining({ subGroupIds: [], abilityTaxonIds: [], macroGroupId: null }));
+  });
+
+  it('does not silently select the approved UUID when a custom row has the same displayed label', async () => {
+    settings.getAll.mockResolvedValue({ taxonomy: {
+      macroGroups: [
+        { id: 'approved', name: 'Text Foundational Capabilities', nameEn: 'Text Foundational Capabilities' },
+        { id: 'custom', name: 'Базовые текстовые способности', nameEn: 'Custom editorial macro' },
+      ], subGroups: [], abilityTaxons: [],
+    } });
+    await expect(service.updateBenchmarkById('test', { macroGroup: 'Базовые текстовые способности' })).rejects.toThrow('Unknown or ambiguous');
+    expect(remoteWrites.updateTest).not.toHaveBeenCalled();
+    await service.updateBenchmarkById('test', { macroGroup: 'Custom editorial macro' });
+    expect(remoteWrites.updateTest).toHaveBeenLastCalledWith('test', expect.objectContaining({ macroGroupId: 'custom' }));
+  });
 });

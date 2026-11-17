@@ -1,11 +1,16 @@
 import { ApiPropertyOptional, OmitType } from '@nestjs/swagger';
-import { IsEmpty, IsOptional, IsUUID } from 'class-validator';
+import { IsEmpty, IsIn, IsOptional, IsUUID } from 'class-validator';
 import { BenchmarkValidationStatus } from '@/generated/prisma/client';
 import { CreateBenchmarkTestDto } from '../../benchmark-test/dto/createBenchmarkTest.dto';
 
 export class SubmitCatalogEntryDto extends OmitType(CreateBenchmarkTestDto, [
   'validationStatus',
+  'isBanking',
 ] as const) {
+  @ApiPropertyOptional({ type: Boolean, readOnly: true, description: 'Banking classification is assigned by a Catalog administrator.' })
+  @IsIn([undefined], { message: 'Banking classification is assigned by a Catalog administrator' })
+  isBanking?: never;
+
   @ApiPropertyOptional({
     type: String,
     enum: BenchmarkValidationStatus,

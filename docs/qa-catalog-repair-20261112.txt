@@ -1,0 +1,58 @@
+Адресные исправления каталога: BUG-020, BUG-023, BUG-028, BUG-029
+
+Источник переводов: Agent Factory db/capabilities.json,
+verifiable_actions.action -> description_ru (155 уникальных действий).
+Материализованные карты scripts/data/ability-action-labels.json и frontend
+src/data/ability-action-labels.json содержат те же пары. Английские действия
+остаются ключами; перевод применяется при отображении, не при фильтрации API.
+
+В bootstrap JSON исправлены только опечатка Memory! и разрезанные запятыми
+целые abilityTags: 27 из 40 Test. Описания, размеры, сложности и чужие поля
+не редактировались. Bootstrap не исправляет существующие live записи.
+
+Существующие данные правит scripts/repair-qa-catalog.cjs через API владельцев:
+  020: точное старое имя Suite -> DeepAnalyze: Data Science;
+  028: точное старое Memory! -> Memory, с сохранением UUID;
+  023: ссылки Test/поддомены -> канонический финансовый домен, затем soft-delete
+       неиспользуемого дубля. Коллизии поддоменов и Test с результатами блокируют
+       пакет; locked Test по-прежнему защищен сервером. Никаких UPDATE проекций;
+  029: объединение только точных canonical action из соседних фрагментов.
+       Пользовательские/неизвестные теги не переводятся и не отбрасываются.
+
+Работает только на указанном DEV или loopback /api. Потребуется действующая
+администраторская сессия; слияние домена требует SuperUser. Cookie передается
+через CATALOG_QA_COOKIE из безопасного локального окружения, без аргументов
+командной строки. В отчеты и Git cookie не записывается.
+
+1. Установить CATALOG_QA_URL, CATALOG_QA_COOKIE, при необходимости
+   CATALOG_QA_ORIGIN; CATALOG_QA_REPORT — новый приватный файл снимка.
+2. node scripts/repair-qa-catalog.cjs --dry-run
+   Проверить plan.operations/blocked и before. До --apply записей нет.
+3. Для применения выбрать новый CATALOG_QA_REPORT и выполнить:
+   node scripts/repair-qa-catalog.cjs --apply
+   Пакет повторно снимает состояние, прекращает работу при blocked или
+   конкурентном изменении; каждый remote receipt ожидает applied и readback.
+4. До каждой записи скрипт сохраняет pending в журнале. Если ответ потерян,
+   pending означает неопределённый исход; operationId может отсутствовать.
+   При timeout/rejected проверить журнал, текущее состояние и известный
+   operationId/статус операции; не повторять вслепую. Повторный запуск строит
+   diff от актуального состояния.
+   Снимок before хранит исходные значения для адресного восстановления через API.
+5. Проверить публичные карточки/фильтры/поиск и обновление taxonomy snapshot
+   Factory. Возвращаемый HTTP 202 сам по себе не подтверждает исправление.
+
+Локальная проверка (без сетевых обращений):
+  node --test scripts/qa-catalog-fixes.test.cjs scripts/repair-qa-catalog.test.cjs
+  npm run seed:catalog:test
+
+На DEV пакет пока не применен: корпоративная сеть недоступна на этапе разработки.
+Обновление после ревью 2026-11-12:
+  Management Test DTO содержит specificationLocked: boolean. Он учитывает
+  сохранённый snapshot.specificationLockedAt и любые локальные MetricResult,
+  включая human, скрытые из scores. Публичные DTO этого поля не раскрывают.
+  CLI требует specificationLocked === false для затрагиваемых Test. Отсутствие
+  поля (старый Back), true или неверный тип блокируют пакет до первой записи.
+  Сначала развернуть Back, затем новый dry-run; старые snapshots не применять.
+  Во время apply перед каждым Test PATCH lock читается повторно. Owning API
+  сохраняет окончательную проверку: конкурентные изменения после dry-run всё
+  ещё могут остановить пакет, тогда использовать сохранённые receipts/снимок.

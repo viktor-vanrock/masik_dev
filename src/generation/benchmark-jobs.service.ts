@@ -1,12 +1,17 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { HttpException, Injectable, Logger } from '@nestjs/common';
+import { assertMutableConversation, isImportedDemoContext, lockConversation } from '@/conversations/conversation-access';
+import { improvementSource, REQUIREMENT_KEYS } from '@/conversations/improvement-source';
 import { PrismaService } from '@/prisma/prisma.service';
 import { apiError, stableStringify } from './job-contract';
 
 type ExistingJob = {
   id: string;
   request_hash: string;
+  status: string;
 };
+
+type ImprovementConversation = { improvement_source?: unknown; agent_context?: unknown; status?: string };
 
 // Lease duration is part of the factory protocol: heartbeat every 20s and stop
 // after 60s without renewal. Change these timings together with the worker.
@@ -33,6 +38,8 @@ export class BenchmarkJobsService {
           SELECT id FROM benchmark_creator_jobs
           WHERE (status = 'accepted' OR
                 (status = 'running' AND lease_expires_at <= now())) AND attempt < ${MAX_ATTEMPTS}
+            AND EXISTS (SELECT 1 FROM conversations c JOIN users u ON u.id::text = c.user_id
+              WHERE c.id::text = benchmark_creator_jobs.interview_session_id AND c.is_deleted = false AND u.role <> 'DEMO')
           ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1
         )
         UPDATE benchmark_creator_jobs j
@@ -52,6 +59,7 @@ export class BenchmarkJobsService {
       SELECT id::text AS job_id, interview_session_id, schema_version, status,
              attempt, progress, result, num_tasks, created_at, updated_at
       FROM benchmark_creator_jobs WHERE id = CAST(${id} AS uuid)
+        AND EXISTS (SELECT 1 FROM conversations c WHERE c.id::text = benchmark_creator_jobs.interview_session_id AND c.is_deleted = false)
     `;
     if (!jobs[0]) throw apiError(404, 'job_not_found', 'Inventor job not found');
     return jobs[0];
@@ -59,18 +67,21 @@ export class BenchmarkJobsService {
 
   async getBySession(sessionId: string) {
     const jobs = await this.prisma.$queryRaw<Array<Record<string, unknown>>>`
-      SELECT id::text AS creator_job_id, status, num_tasks
+      SELECT id::text AS creator_job_id, status, num_tasks, id::text AS request_id, brief,
+             CASE WHEN status = 'succeeded' THEN result->'examples' ELSE NULL END AS examples
       FROM benchmark_creator_jobs WHERE interview_session_id = ${sessionId}
+        AND EXISTS (SELECT 1 FROM conversations c WHERE c.id::text = benchmark_creator_jobs.interview_session_id AND c.is_deleted = false)
     `;
     return { job: jobs[0] ?? null };
   }
 
   private async assertOwner(sessionId: string, userId: string) {
-    const rows = await this.prisma.$queryRaw<Array<{ id: string }>>`
-      SELECT id::text FROM conversations
-      WHERE id::text = ${sessionId} AND user_id = ${userId}
+    const rows = await this.prisma.$queryRaw<Array<{ id: string; role: string }>>`
+      SELECT c.id::text, u.role FROM conversations c JOIN users u ON u.id::text = c.user_id
+      WHERE c.id::text = ${sessionId} AND c.is_deleted = false AND c.user_id = ${userId}
     `;
     if (!rows[0]) throw apiError(404, 'conversation_not_found', 'Conversation not found');
+    return rows[0];
   }
 
   async getForOwner(sessionId: string, userId: string) {
@@ -95,27 +106,65 @@ export class BenchmarkJobsService {
   }
 
   async retryForOwner(sessionId: string, userId: string) {
-    await this.assertOwner(sessionId, userId);
+    const owner = await this.assertOwner(sessionId, userId);
+    if ('DEMO' === owner.role) throw apiError(403, 'demo_execution_forbidden', 'DEMO requests are saved without running generation');
     // A fresh job UUID keeps worker directories and Redis populations from
     // replaying the failed attempt's cached result.json.
     const jobId = randomUUID();
-    const updated = await this.prisma.$executeRaw`
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const conversations = await tx.$queryRaw<Array<ImprovementConversation>>`
+        SELECT c.improvement_source, c.agent_context, c.status FROM conversations c
+        WHERE c.id::text = ${sessionId} AND c.is_deleted = false AND c.user_id = ${userId} FOR UPDATE
+      `;
+      if (!conversations[0]) throw apiError(404, 'conversation_not_found', 'Conversation not found');
+      if (isImportedDemoContext(conversations[0].agent_context)) {
+        throw apiError(409, 'demo_material_read_only', 'Prepared demo results cannot launch generation');
+      }
+      const improvement = this.confirmedImprovement(sessionId, conversations[0]);
+      if (improvement) {
+        if ('completed' === conversations[0].status) {
+          throw apiError(409, 'improvement_already_submitted', 'The improved Test has already been submitted');
+        }
+        const jobs = await tx.$queryRaw<Array<{ schema_version: string; brief: Record<string, unknown>; num_tasks: number; request_hash: string }>>`
+          SELECT schema_version, brief, num_tasks, request_hash FROM benchmark_creator_jobs
+          WHERE interview_session_id = ${sessionId} FOR UPDATE
+        `;
+        const job = jobs[0];
+        if (job && this.requestHash({ interview_session_id: sessionId, ...job }, improvement) !== job.request_hash) {
+          throw apiError(409, 'improvement_confirmation_changed', 'Confirm and generate the changed requirements before retrying');
+        }
+      }
+      return tx.$executeRaw`
       UPDATE benchmark_creator_jobs SET id = CAST(${jobId} AS uuid),
         status = 'accepted', attempt = 0, lease_token = NULL, lease_expires_at = NULL,
         progress = NULL, progress_version = 0, result = NULL, result_hash = NULL,
         updated_at = now()
       WHERE interview_session_id = ${sessionId} AND status IN ('failed', 'cancelled')
+        AND EXISTS (SELECT 1 FROM conversations c JOIN users u ON u.id::text = c.user_id
+          WHERE c.id::text = ${sessionId} AND c.is_deleted = false AND u.id::text = ${userId} AND u.role <> 'DEMO')
     `;
+    });
     if (!updated) throw apiError(409, 'job_not_failed', 'Only a failed or cancelled generation can be retried');
     this.logger.log({ event: 'inventor.job.retry', conversationId: sessionId, jobId });
     return this.getForOwner(sessionId, userId);
   }
 
+  async cancelForSession(sessionId: string, jobId: string) {
+    const rows = await this.prisma.$queryRaw<Array<{ user_id: string }>>`
+      SELECT user_id FROM conversations WHERE id::text = ${sessionId} AND is_deleted = false
+    `;
+    if (!rows[0]) throw apiError(404, 'conversation_not_found', 'Conversation not found');
+    return this.cancelForOwner(sessionId, rows[0].user_id, jobId);
+  }
+
   async cancelForOwner(sessionId: string, userId: string, jobId: string) {
-    await this.assertOwner(sessionId, userId);
     // A conditional update races safely with claim/complete. Revoke the lease
     // so the worker stops on its next heartbeat and cannot publish a late result.
-    const updated = await this.prisma.$executeRaw`
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const conversation = await lockConversation(tx, sessionId, userId);
+      assertMutableConversation(conversation);
+      if ('DEMO' === conversation.role) throw apiError(403, 'demo_execution_forbidden', 'DEMO requests cannot change generation');
+      return tx.$executeRaw`
       UPDATE benchmark_creator_jobs
       SET status = 'cancelled', lease_token = NULL, lease_expires_at = NULL,
           result = '{"status":"cancelled"}'::jsonb, result_hash = NULL,
@@ -124,9 +173,10 @@ export class BenchmarkJobsService {
           updated_at = now()
       WHERE interview_session_id = ${sessionId} AND id = CAST(${jobId} AS uuid)
         AND status IN ('accepted', 'running')
-    `;
+      `;
+    });
     const current = await this.getForOwner(sessionId, userId);
-    if (current.jobId !== jobId) {
+    if (current.jobId !== jobId.toLowerCase()) {
       throw apiError(409, 'job_changed', 'Generation has changed; refresh its status');
     }
     if (updated) this.logger.log({ event: 'inventor.job.cancelled', conversationId: sessionId, jobId });
@@ -151,6 +201,7 @@ export class BenchmarkJobsService {
              result->'error'->>'code' AS error_code,
              CASE WHEN status = 'succeeded' THEN result->'examples' ELSE NULL END AS examples
       FROM benchmark_creator_jobs WHERE interview_session_id = ${sessionId}
+        AND EXISTS (SELECT 1 FROM conversations c WHERE c.id::text = benchmark_creator_jobs.interview_session_id AND c.is_deleted = false)
     `;
     const row = rows[0];
     if (!row) return null;
@@ -210,6 +261,8 @@ export class BenchmarkJobsService {
           progress_version = GREATEST(progress_version, ${version}), updated_at = now()
       WHERE id = CAST(${id} AS uuid) AND status = 'running'
         AND lease_token = CAST(${body.lease_token} AS uuid) AND lease_expires_at > now()
+        AND EXISTS (SELECT 1 FROM conversations c JOIN users u ON u.id::text = c.user_id
+          WHERE c.id::text = benchmark_creator_jobs.interview_session_id AND c.is_deleted = false AND u.role <> 'DEMO')
     `;
     if (!updated) throw apiError(409, 'lease_lost', 'Inventor lease is no longer active');
     return { status: 'accepted' };
@@ -240,6 +293,9 @@ export class BenchmarkJobsService {
     }
     const hash = createHash('sha256').update(stableStringify(result)).digest('hex');
     const updated = await this.prisma.$transaction(async (tx) => {
+      // Share the deletion lock order: conversation first, then its job.
+      await tx.$queryRaw`SELECT c.id FROM conversations c JOIN benchmark_creator_jobs j
+        ON c.id::text = j.interview_session_id WHERE j.id = CAST(${id} AS uuid) AND c.is_deleted = false FOR UPDATE OF c`;
       const count = await tx.$executeRaw`
         UPDATE benchmark_creator_jobs
         SET status = ${result.status}, result = CAST(${JSON.stringify(result)} AS jsonb),
@@ -247,12 +303,14 @@ export class BenchmarkJobsService {
             progress = (COALESCE(progress, '{}'::jsonb) - 'result') || '{"phase":"finished"}'::jsonb,
             updated_at = now()
         WHERE id = CAST(${id} AS uuid) AND lease_token = CAST(${body.lease_token} AS uuid)
+          AND EXISTS (SELECT 1 FROM conversations c JOIN users u ON u.id::text = c.user_id
+            WHERE c.id::text = benchmark_creator_jobs.interview_session_id AND c.is_deleted = false AND u.role <> 'DEMO')
           AND ((status = 'running' AND lease_expires_at > now()) OR
                (status IN ('succeeded', 'failed') AND result_hash = ${hash}))
       `;
       if (count && 'succeeded' === result.status) {
         await tx.$executeRaw`
-          UPDATE conversations SET status = 'completed', updated_at = now()
+          UPDATE conversations SET status = CASE WHEN improvement_source IS NULL THEN 'completed' ELSE 'active' END::"ConversationStatus", updated_at = now()
           WHERE id::text = (SELECT interview_session_id FROM benchmark_creator_jobs WHERE id = CAST(${id} AS uuid))
             AND status = 'generating'
         `;
@@ -292,9 +350,6 @@ export class BenchmarkJobsService {
 
   async accept(body: unknown) {
     const request = this.validate(body);
-    const requestHash = createHash('sha256')
-      .update(stableStringify(request))
-      .digest('hex');
     try {
       return await this.prisma.$transaction(
         async (tx) => {
@@ -305,20 +360,42 @@ export class BenchmarkJobsService {
               hashtextextended(${request.interview_session_id}, 0)
             )
           `;
-          const conversations = await tx.$queryRaw<Array<{ status: string; intent: string }>>`
-            SELECT status, intent FROM conversations
-            WHERE id::text = ${request.interview_session_id} FOR UPDATE
+          const conversations = await tx.$queryRaw<Array<{ status: string; intent: string; role: string } & ImprovementConversation>>`
+            SELECT c.status, c.intent, c.improvement_source, c.agent_context, u.role FROM conversations c JOIN users u ON u.id::text = c.user_id
+            WHERE c.id::text = ${request.interview_session_id} AND c.is_deleted = false FOR UPDATE OF c, u
           `;
           if (!conversations[0]) {
             throw apiError(404, 'conversation_not_found', 'Conversation not found');
           }
+          if (isImportedDemoContext(conversations[0].agent_context)) {
+            throw apiError(409, 'demo_material_read_only', 'Prepared demo results cannot launch generation');
+          }
+          if ('DEMO' === conversations[0].role) {
+            throw apiError(403, 'demo_execution_forbidden', 'DEMO requests are saved without running generation');
+          }
+          const improvement = this.confirmedImprovement(request.interview_session_id, conversations[0]);
+          const requestHash = this.requestHash(request, improvement);
           const existing = await tx.$queryRaw<ExistingJob[]>`
-            SELECT id::text, request_hash
+            SELECT id::text, request_hash, status
             FROM benchmark_creator_jobs
             WHERE interview_session_id = ${request.interview_session_id}
-            LIMIT 1
           `;
-          if (existing[0]) {
+          if (request.request_id) {
+            // The revision's request UUID becomes the job UUID; no extra column
+            // is needed to recover a delivery of the current run.
+            if (existing[0]?.id === request.request_id) {
+              if (existing[0].request_hash !== requestHash) {
+                throw apiError(409, 'creator_job_conflict', 'Request ID was reused with a different brief');
+              }
+              return { status: 'accepted', creator_job_id: existing[0].id };
+            }
+            if (!existing[0] || existing[0].id !== request.previous_job_id) {
+              throw apiError(409, 'job_changed', 'Refresh the latest Inventor result before revising');
+            }
+            if (!['succeeded', 'failed', 'cancelled'].includes(existing[0].status)) {
+              throw apiError(409, 'generation_in_progress', 'Wait for the current Inventor generation');
+            }
+          } else if (existing[0]) {
             if (existing[0].request_hash !== requestHash) {
               throw apiError(
                 409,
@@ -331,29 +408,66 @@ export class BenchmarkJobsService {
               creator_job_id: existing[0].id,
             };
           }
-          if (!['active', 'awaiting_choice'].includes(conversations[0].status)) {
+          if (improvement && 'completed' === conversations[0].status) {
+            throw apiError(409, 'improvement_already_submitted', 'The improved Test has already been submitted');
+          }
+          if (!request.request_id && !['active', 'awaiting_choice'].includes(conversations[0].status)) {
             throw apiError(409, 'conversation_not_active', 'Conversation cannot start generation');
           }
-          const id = randomUUID();
-          await tx.$executeRaw`
-            INSERT INTO benchmark_creator_jobs (
-              id,
-              interview_session_id,
-              schema_version,
-              brief,
-              request_hash,
-              status,
-              num_tasks
-            ) VALUES (
-              CAST(${id} AS uuid),
-              ${request.interview_session_id},
-              ${request.schema_version},
-              CAST(${JSON.stringify(request.brief)} AS jsonb),
-              ${requestHash},
-              'accepted',
-              ${request.num_tasks}
-            )
-          `;
+          if (improvement) {
+            const context = conversations[0].agent_context as Record<string, unknown>;
+            const operation = context.inventor_operation as { prepared_brief?: unknown } | null;
+            if (stableStringify(operation?.prepared_brief) !== stableStringify({ brief: request.brief, num_tasks: request.num_tasks })) {
+              throw apiError(409, 'improvement_brief_not_prepared', 'The submitted Brief must match the saved confirmed preparation');
+            }
+          }
+          const id = request.request_id ?? randomUUID();
+          if (existing[0]) {
+            // Producer rows reference this job. A running production keeps its
+            // source; a terminal production is cleared with the superseded run.
+            const producers = await tx.$queryRaw<Array<{ status: string }>>`
+              SELECT status FROM benchmark_producer_jobs
+              WHERE creator_job_id = CAST(${existing[0].id} AS uuid) FOR UPDATE
+            `;
+            if (producers.some((job) => ['accepted', 'running'].includes(job.status))) {
+              throw apiError(409, 'production_in_progress', 'Wait for the current Producer generation');
+            }
+            await tx.$executeRaw`
+              DELETE FROM benchmark_producer_jobs WHERE creator_job_id = CAST(${existing[0].id} AS uuid)
+            `;
+            // Replace the single conversation row. A fresh UUID and revoked
+            // lease prevent old worker files or callbacks from affecting it.
+            await tx.$executeRaw`
+              UPDATE benchmark_creator_jobs SET id = CAST(${id} AS uuid),
+                schema_version = ${request.schema_version},
+                brief = CAST(${JSON.stringify(request.brief)} AS jsonb), request_hash = ${requestHash},
+                num_tasks = ${request.num_tasks}, status = 'accepted', attempt = 0,
+                lease_token = NULL, lease_expires_at = NULL, progress = NULL,
+                progress_version = 0, result = NULL, result_hash = NULL,
+                created_at = now(), updated_at = now()
+              WHERE id = CAST(${existing[0].id} AS uuid)
+            `;
+          } else {
+            await tx.$executeRaw`
+              INSERT INTO benchmark_creator_jobs (
+                id,
+                interview_session_id,
+                schema_version,
+                brief,
+                request_hash,
+                status,
+                num_tasks
+              ) VALUES (
+                CAST(${id} AS uuid),
+                ${request.interview_session_id},
+                ${request.schema_version},
+                CAST(${JSON.stringify(request.brief)} AS jsonb),
+                ${requestHash},
+                'accepted',
+                ${request.num_tasks}
+              )
+            `;
+          }
           await tx.$executeRaw`
             UPDATE conversations SET status = 'generating', intent = 'create_new', updated_at = now()
             WHERE id::text = ${request.interview_session_id}
@@ -377,11 +491,59 @@ export class BenchmarkJobsService {
     }
   }
 
+  private confirmedImprovement(sessionId: string, conversation: ImprovementConversation): Record<string, unknown> | null {
+    if (null == conversation.improvement_source) return null;
+    const source = improvementSource(conversation.improvement_source);
+    const context = conversation.agent_context as Record<string, unknown> | null;
+    const modification = context?.modification as Record<string, unknown> | null;
+    const confirmation = modification?.confirmation as Record<string, unknown> | null;
+    const requirements = context?.requirements as Record<string, unknown> | null;
+    const name = context?.benchmark_name ?? null;
+    if (!source || !modification || !confirmation || confirmation.confirmed !== true
+      || modification.sourceTestId !== source.testId || modification.sourceRevision !== source.revision
+      || 'string' !== typeof modification.delta || !modification.delta.trim()
+      || !requirements || REQUIREMENT_KEYS.some((key) => 'string' !== typeof requirements[key] || !String(requirements[key]).trim())
+      || stableStringify(confirmation.requirements) !== stableStringify(requirements)
+      || confirmation.benchmark_name !== name || confirmation.delta !== modification.delta) {
+      throw apiError(409, 'improvement_confirmation_required', 'Confirm the current improvement requirements before generation');
+    }
+    const revision = createHash('sha256').update(stableStringify({
+      conversationId: sessionId, sourceTestId: source.testId, sourceRevision: source.revision,
+      delta: modification.delta, requirements, benchmark_name: name,
+    })).digest('hex');
+    if (confirmation.revision !== revision) {
+      throw apiError(409, 'improvement_confirmation_required', 'Confirm the current improvement requirements before generation');
+    }
+    return { sourceTestId: source.testId, sourceRevision: source.revision, confirmation };
+  }
+
+  assertImprovementMaterial(sessionId: string, source: unknown, context: unknown,
+    job: { schema_version: string; brief: Record<string, unknown>; num_tasks: number | null; request_hash: string }): void {
+    const improvement = this.confirmedImprovement(sessionId, { improvement_source: source, agent_context: context });
+    if (!improvement || this.requestHash({ interview_session_id: sessionId, ...job }, improvement) !== job.request_hash) {
+      throw apiError(409, 'improvement_confirmation_changed', 'The generated result no longer matches the confirmed requirements');
+    }
+  }
+
+  private requestHash(request: {
+    interview_session_id: string; schema_version: string; brief: Record<string, unknown>;
+    num_tasks: number | null; request_id?: string | null; previous_job_id?: string | null;
+  }, improvement: Record<string, unknown> | null): string {
+    return createHash('sha256').update(stableStringify({
+      interview_session_id: request.interview_session_id, schema_version: request.schema_version,
+      brief: request.brief, num_tasks: request.num_tasks,
+      ...(improvement ? { improvement } : request.request_id
+        ? { request_id: request.request_id, previous_job_id: request.previous_job_id } : {}),
+    })).digest('hex');
+  }
+
   private validate(value: unknown): {
     interview_session_id: string;
     schema_version: string;
     brief: Record<string, unknown>;
     num_tasks: number | null;
+    request_id: string | null;
+    previous_job_id: string | null;
   } {
     if (!value || typeof value !== 'object' || Array.isArray(value)) {
       throw apiError(422, 'invalid_creator_job', 'Request body must be an object');
@@ -418,11 +580,24 @@ export class BenchmarkJobsService {
     if (numTasks !== null && (!Number.isInteger(numTasks) || Number(numTasks) < 1 || Number(numTasks) > 100)) {
       throw apiError(422, 'invalid_creator_job', 'num_tasks must be an integer from 1 to 100');
     }
+    const requestId = body.request_id ?? null;
+    const previousJobId = body.previous_job_id ?? null;
+    const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    if ((requestId !== null && (typeof requestId !== 'string' || !uuid.test(requestId))) ||
+        (previousJobId !== null && (typeof previousJobId !== 'string' || !uuid.test(previousJobId))) ||
+        ((null === requestId) !== (null === previousJobId))) {
+      throw apiError(422, 'invalid_creator_job', 'Revision requires request_id and previous_job_id UUIDs');
+    }
+    if (requestId !== null && String(requestId).toLowerCase() === String(previousJobId).toLowerCase()) {
+      throw apiError(422, 'invalid_creator_job', 'Revision requires a new request UUID');
+    }
     return {
       interview_session_id: body.interview_session_id,
       schema_version: body.schema_version,
       brief: body.brief as Record<string, unknown>,
       num_tasks: numTasks as number | null,
+      request_id: null === requestId ? null : String(requestId).toLowerCase(),
+      previous_job_id: null === previousJobId ? null : String(previousJobId).toLowerCase(),
     };
   }
 }

@@ -30,6 +30,7 @@ describe('BenchmarkSearchService', () => {
   const embedDocument = jest.fn();
   const embedQuery = jest.fn();
   const search = jest.fn();
+  const searchNamed = jest.fn();
   const searchText = jest.fn();
   const build = jest.fn();
 
@@ -41,6 +42,7 @@ describe('BenchmarkSearchService', () => {
       upsertDocument,
       deleteDocument,
       search,
+      searchNamed,
       searchText,
     } as unknown as BenchmarkSearchRepository,
     { build } as unknown as BenchmarkSearchDocumentBuilder,
@@ -59,6 +61,7 @@ describe('BenchmarkSearchService', () => {
   beforeEach(() => {
     jest.resetAllMocks();
     findSource.mockResolvedValue(source);
+    searchNamed.mockResolvedValue([]);
     build.mockReturnValue(document);
   });
 
@@ -136,5 +139,60 @@ describe('BenchmarkSearchService', () => {
     expect(embedQuery).not.toHaveBeenCalled();
     expect(search).not.toHaveBeenCalled();
     expect(searchText).not.toHaveBeenCalled();
+  });
+
+  it('prioritizes an existing named benchmark without waiting for embeddings', async () => {
+    const named = { testId: source.id, document: 'MERA Text 2.0: IFEval', score: 1,
+      vectorScore: 0, sourceUpdatedAt };
+    searchNamed.mockResolvedValue([named]);
+    embedQuery.mockResolvedValue({ values: [1, 0], dimensions: 2 });
+    search.mockResolvedValue([{ ...named, testId: 'math500', document: 'Math500' }]);
+
+    await expect(service.searchForInterviewerAgent('  Найди MERA Text2.0, не создавай новый  ', 3))
+      .resolves.toMatchObject({ retrieval_version: 'postgres-name-v1',
+        candidates: [{ benchmark_id: source.id, benchmark_description: named.document }] });
+
+    expect(searchNamed).toHaveBeenCalledWith('Найди MERA Text2.0, не создавай новый', 3);
+    expect(embedQuery).not.toHaveBeenCalled();
+    expect(search).not.toHaveBeenCalled();
+    expect(searchText).not.toHaveBeenCalled();
+  });
+
+  it('keeps hybrid retrieval for requests without a matching catalogue name', async () => {
+    embedQuery.mockResolvedValue({ values: [1, 0], dimensions: 2 });
+    search.mockResolvedValue([{ testId: source.id, document, score: 0.9,
+      vectorScore: 0.8, sourceUpdatedAt }]);
+
+    await expect(service.searchForInterviewerAgent('general abilities', 1)).resolves
+      .toMatchObject({ retrieval_version: expect.stringContaining('rrf60'),
+        candidates: [{ benchmark_id: source.id }] });
+
+    expect(searchNamed).toHaveBeenCalledWith('general abilities', 1);
+    expect(embedQuery).toHaveBeenCalledWith('general abilities', expect.any(AbortSignal));
+  });
+
+  it('does not apply named precedence to general retrieval', async () => {
+    embedQuery.mockResolvedValue({ values: [1, 0], dimensions: 2 });
+    search.mockResolvedValue([]);
+    searchText.mockResolvedValue([]);
+    await service.retrieve('MERA Text2.0');
+    expect(searchNamed).not.toHaveBeenCalled();
+  });
+
+  it('rejects blank native queries before reading named candidates', async () => {
+    await expect(service.searchForInterviewerAgent('  ', 3)).rejects
+      .toThrow('Retrieval query must not be empty');
+    expect(searchNamed).not.toHaveBeenCalled();
+    expect(embedQuery).not.toHaveBeenCalled();
+  });
+
+  it('does not hide a named-query database failure behind unrelated recommendations', async () => {
+    searchNamed.mockRejectedValue(new Error('database unavailable'));
+    embedQuery.mockResolvedValue({ values: [1, 0], dimensions: 2 });
+    search.mockResolvedValue([]);
+    searchText.mockResolvedValue([]);
+    await expect(service.searchForInterviewerAgent('MERA Text2.0', 3)).rejects
+      .toThrow('database unavailable');
+    expect(embedQuery).not.toHaveBeenCalled();
   });
 });

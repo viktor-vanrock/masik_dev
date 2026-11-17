@@ -17,6 +17,7 @@ export type CreateRecommendationsParams = {
 
 export type UpdateRecommendationStatusParams = {
   id: string;
+  userId?: string;
   status:
     | typeof RecommendationStatus.selected
     | typeof RecommendationStatus.rejected;

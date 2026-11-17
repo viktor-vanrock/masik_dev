@@ -208,6 +208,49 @@ describe('CatalogEntry projection boundary (e2e)', () => {
     await expect(prisma.catalogEntry.findUnique({ where: { testId } })).resolves.toEqual(originalEntry);
   });
 
+  it('updates editorial banking classification on a frozen Test without changing the owner specification', async () => {
+    const frozen = {
+      ...snapshot(metricId),
+      aggregateVersion: 2,
+      specificationLockedAt: '2026-09-13T01:00:00.000Z',
+      specificationLockReason: 'metric_result',
+    };
+    await applyTest(frozen);
+    const endpoint = `/api/catalog/entries/${testId}/classification`;
+    await request(app.getHttpServer()).patch(endpoint).set('Origin', E2E_ORIGIN)
+      .send({ isBanking: true }).expect(401);
+    await request(app.getHttpServer()).patch(endpoint).set('Cookie', userCookie)
+      .set('Origin', E2E_ORIGIN).send({ isBanking: true }).expect(403);
+    for (const payload of [{}, { isBanking: 'true' }, { isBanking: null }]) {
+      await request(app.getHttpServer()).patch(endpoint).set('Cookie', adminCookie)
+        .set('Origin', E2E_ORIGIN).send(payload).expect(400);
+    }
+    await request(app.getHttpServer()).patch(endpoint).set('Cookie', adminCookie)
+      .set('Origin', E2E_ORIGIN).send({ isBanking: true, name: 'overwrite' }).expect(200)
+      .expect(({ body }) => expect(body).toMatchObject({
+        id: testId, name: frozen.specification.name, isBanking: true, specificationLocked: true,
+      }));
+    const stored = await prisma.catalogTestProjection.findUniqueOrThrow({ where: { testId } });
+    expect(stored.snapshot).toEqual(frozen);
+    expect(await prisma.outboxMessage.count({ where: { aggregateId: testId } })).toBe(0);
+    await request(app.getHttpServer()).patch(`/api/benchmark-tests/${testId}`)
+      .set('Cookie', adminCookie).set('Origin', E2E_ORIGIN).send({ instructions: 'Corrected measured instructions' }).expect(202);
+    // Classification itself does not mutate the owner snapshot. Administrative
+    // specification edits remain allowed after measurement and are asynchronous.
+    expect((await prisma.catalogTestProjection.findUniqueOrThrow({ where: { testId } })).snapshot).toEqual(frozen);
+
+    await applyTest({ ...frozen, aggregateVersion: 3 });
+    await request(app.getHttpServer()).get(`/api/catalog/submissions/${testId}`).set('Cookie', userCookie)
+      .expect(200).expect(({ body }) => expect(body.isBanking).toBe(true));
+    await request(app.getHttpServer()).patch(endpoint).set('Cookie', adminCookie)
+      .set('Origin', E2E_ORIGIN).send({ isBanking: false }).expect(200)
+      .expect(({ body }) => expect(body.isBanking).toBe(false));
+
+    await prisma.catalogEntry.update({ where: { testId }, data: { archivedAt: new Date() } });
+    await request(app.getHttpServer()).patch(endpoint).set('Cookie', adminCookie)
+      .set('Origin', E2E_ORIGIN).send({ isBanking: true }).expect(404);
+  });
+
   function rejectSubmission() {
     return request(app.getHttpServer())
       .patch(`/api/catalog/entries/${testId}/moderation`)

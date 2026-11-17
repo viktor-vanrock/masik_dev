@@ -1,0 +1,15 @@
+{
+  "suiteId": "7c4bc927-a3eb-4fa1-ac3e-9ed746548ed7",
+  "oldName": "Часть батареи бенчмарков DeepAnalyze, тестирующая Data Science навыки",
+  "name": "DeepAnalyze: Data Science",
+  "sourceRows": [
+    261,
+    262,
+    263,
+    264,
+    265
+  ],
+  "description": "DeepAnalyze — агентная языковая модель для сквозного анализа данных. В её архитектуре предусмотрено пять действий, каждое обозначено специальным токеном. Analyze отвечает за планирование и рассуждение, Understand — за изучение таблиц, баз данных и документов, Code — за написание кода на Python, Execute — за запуск кода и получение результатов или сообщений об ошибках, Answer — за выдачу итогового ответа. Модель выбирает действия по ходу решения и может возвращаться к данным и промежуточным результатам.\n\nВ статье DeepAnalyze оценивают на 12 бенчмарках. DataSciBench, DSBench и DABStep проверяют выполнение аналитических задач, DABStep-Research — подготовку исследовательских отчётов, DS-1000 — написание кода для библиотек Python. Остальные семь бенчмарков оценивают работу со структурированными таблицами и документами. Это HybridQA, WikiTableQuestions (WikiTQ), MultiHiertt, OTT-QA, FinQA, TAT-QA и HiTab.\n\nВместе эти проверки охватывают подготовку и очистку данных, поиск закономерностей, моделирование, визуализацию и подготовку отчётов. Каждый тест использует собственные правила зачёта. Например, DABStep сверяет короткий ответ с эталоном, а DABStep-Research оценивает содержание и оформление отчёта.",
+  "descriptionEn": "DeepAnalyze is an agentic language model for end-to-end data analysis. Its architecture defines five actions, each represented by a special token. Analyze is responsible for planning and reasoning, Understand for examining tables, databases and documents, Code for writing Python code, Execute for running code and obtaining results or error messages, and Answer for providing the final answer. The model selects actions as it works through a task and can return to the data and intermediate results.\n\nThe DeepAnalyze paper evaluates the model on 12 benchmarks. DataSciBench, DSBench and DABStep test the completion of analytical tasks, DABStep-Research tests the preparation of research reports, and DS-1000 tests writing code for Python libraries. The other seven benchmarks assess work with structured tables and documents: HybridQA, WikiTableQuestions (WikiTQ), MultiHiertt, OTT-QA, FinQA, TAT-QA and HiTab.\n\nTogether, these evaluations cover data preparation and cleaning, pattern discovery, modelling, visualisation and report preparation. Each test uses its own scoring rules. For example, DABStep compares a short answer with a reference, while DABStep-Research assesses the content and presentation of a report.",
+  "englishProvenance": "Literal translation of the unanimous Russian description in Q4 rows 261–265; requires operator review with the import plan."
+}

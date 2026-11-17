@@ -1,5 +1,4 @@
 import {
-  ConflictException,
   Inject,
   Injectable,
   Logger,
@@ -9,10 +8,11 @@ import { PaginationDto } from '@/common/dtos/paginationDto.dto';
 import { Role } from '@/common/enums/role.enum';
 import { InfiniteDataResponseType } from '@/common/types/infiniteDataResponse.type';
 import { hashValue } from '@/common/utils/hashValue';
-import { User } from '@/generated/prisma/client';
+import { Prisma, User } from '@/generated/prisma/client';
 import { CreateUserDto } from './dto/createUserDto.dto';
 import { UpdateUserDto } from './dto/updateUserDto.dto';
 import { IUsersRepository } from './repositories/users.repository.interface';
+import { UserAlreadyExistsException } from './user-already-exists.exception';
 
 export type PublicUser = Omit<User, 'password'>;
 
@@ -38,9 +38,7 @@ export class UsersService {
         `User with username="${userData.username}" already exists`
       );
 
-      throw new ConflictException(
-        `User with username "${userData.username}" already exists`
-      );
+      throw new UserAlreadyExistsException('username');
     }
 
     const passwordHash = await hashValue(userData.password);
@@ -49,7 +47,7 @@ export class UsersService {
       ...userData,
       password: passwordHash,
       role: userData.role ?? Role.User,
-    });
+    }).catch((error: unknown) => this.throwUserWriteError(error));
 
     this.logger.log(
       `User created successfully: id="${user.id}", username="${user.username}"`
@@ -122,9 +120,7 @@ export class UsersService {
           `Cannot update user id="${id}": username="${updateData.username}" is already taken`
         );
 
-        throw new ConflictException(
-          `User with username "${updateData.username}" already exists`
-        );
+        throw new UserAlreadyExistsException('username');
       }
     }
 
@@ -140,7 +136,7 @@ export class UsersService {
       await this.usersRepository.updateUserById(
         id,
         preparedUpdateData
-      );
+      ).catch((error: unknown) => this.throwUserWriteError(error));
 
     this.logger.log(`User updated successfully: id="${id}"`);
 
@@ -161,6 +157,24 @@ export class UsersService {
     await this.usersRepository.deleteUserById(id);
 
     this.logger.log(`User deleted successfully: id="${id}"`);
+  }
+
+  private throwUserWriteError(error: unknown): never {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && 'P2002' === error.code) {
+      const driverError = error.meta?.driverAdapterError as {
+        cause?: { constraint?: { fields?: string[] } };
+      } | undefined;
+      // Prisma's PostgreSQL adapter stores the violated fields in its driver error.
+      const fields = error.meta?.target ?? driverError?.cause?.constraint?.fields;
+      if (Array.isArray(fields)) {
+        const field = fields.find((value) => 'email' === value || 'username' === value);
+        if (field) {
+          this.logger.warn(`User write conflict: field="${field}"`);
+          throw new UserAlreadyExistsException(field);
+        }
+      }
+    }
+    throw error;
   }
 
   private excludePassword(user: User): PublicUser {

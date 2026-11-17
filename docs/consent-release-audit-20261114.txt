@@ -1,0 +1,18 @@
+Independent release audit — Catalog Back !101, 14 November 2026
+
+The stacked PR requires the current personal-data consentVersion when collecting
+contacts. Missing/outdated versions return a clear400; the server records the
+approved current version and preserves historical consents. No new migration.
+
+The parent !100 audit fixes are merged into this branch. Final stacked validation:
+  npm run lint — PASS
+  npm run typecheck — source and tests PASS
+  npm run test:unit — 67 suites / 782 tests PASS
+  isolated PostgreSQL E2E — 30 suites / 225 tests PASS
+  npm run build — PASS
+Parent and stacked branches were checked separately; user QA databases untouched.
+
+Merge !100 first, retarget this PR to develop and check CI. Release the new
+consentVersion together with Front !71. Both remain Draft pending the separately
+approved disclaimer/user agreement and a decision on fullName, which the supplied
+consent does not include in its data list. No legal wording was invented.

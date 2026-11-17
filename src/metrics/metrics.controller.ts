@@ -20,6 +20,7 @@ import { Role } from '@/common/enums/role.enum';
 import { CreateMetricDefinitionDto } from './dto/create-metric-definition.dto';
 import { CreateMetricResultDto } from './dto/create-metric-result.dto';
 import { CreateModelDto } from './dto/create-model.dto';
+import { DeleteMetricResultsResponseDto } from './dto/delete-metric-results-response.dto';
 import { UpdateMetricDefinitionDto } from './dto/update-metric-definition.dto';
 import { MetricsService } from './metrics.service';
 
@@ -101,6 +102,34 @@ export class MetricsController {
       testId,
       queryParams
     );
+  }
+
+  @Roles(Role.Admin, Role.SuperUser)
+  @Get('admin/tests/:testId/results')
+  @ApiOperation({ summary: 'List all MetricResults for administration, including unpublished Tests and hidden results' })
+  findMetricResultsForAdmin(
+    @Param('testId', new ParseUUIDPipe()) testId: string,
+    @Query() query: PaginationDto
+  ) {
+    return this.metricsService.findMetricResultsForAdmin(testId, query);
+  }
+
+  @Roles(Role.Admin, Role.SuperUser)
+  @Delete('results/:id')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Permanently delete one MetricResult; removing the last result queues Test deletion unlock' })
+  @ApiOkResponse({ type: DeleteMetricResultsResponseDto })
+  deleteMetricResult(@Param('id', new ParseUUIDPipe()) id: string) {
+    return this.metricsService.deleteMetricResult(id);
+  }
+
+  @Roles(Role.Admin, Role.SuperUser)
+  @Delete('tests/:testId/results')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Permanently delete ALL MetricResults of one active Test and queue deletion unlock; repeat to retry a rejected unlock or clear a historical lock' })
+  @ApiOkResponse({ type: DeleteMetricResultsResponseDto })
+  deleteMetricResultsByTestId(@Param('testId', new ParseUUIDPipe()) testId: string) {
+    return this.metricsService.deleteMetricResultsByTestId(testId);
   }
 
   // Parameterized routes must be declared after static routes (for example

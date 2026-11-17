@@ -35,7 +35,8 @@ describe('RecommendationsService status transitions', () => {
 
     expect(updatePendingStatus).toHaveBeenCalledWith(
       pending.id,
-      RecommendationStatus.selected
+      RecommendationStatus.selected,
+      undefined
     );
   });
 

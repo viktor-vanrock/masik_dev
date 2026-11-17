@@ -9,6 +9,7 @@ import { JwtAuthGuard } from '@/auth/jwt/jwt-auth.guard';
 import { JwtStrategy } from '@/auth/jwt/jwt.strategy';
 import { OriginCsrfGuard } from '@/common/guards/origin-csrf.guard';
 import { InterviewerServiceTokenGuard } from '@/generation/interviewer-service-token.guard';
+import { PrismaService } from '@/prisma/prisma.service';
 import { BenchmarkSearchDocumentBuilder } from '../benchmark-search-document.builder';
 import { BenchmarkSearchRepository } from '../benchmark-search.repository';
 import { BenchmarkSearchService } from '../benchmark-search.service';
@@ -19,6 +20,7 @@ describe('Factory legacy full-text search contract', () => {
   let app: NestExpressApplication;
   const searchNaive = jest.fn();
   const search = jest.fn();
+  const searchNamed = jest.fn();
   const searchText = jest.fn();
   const embedQuery = jest.fn();
   const row = (testId: string) => ({
@@ -41,8 +43,9 @@ describe('Factory legacy full-text search contract', () => {
       controllers: [InterviewerBenchmarkSearchController],
       providers: [
         JwtStrategy, InterviewerServiceTokenGuard, BenchmarkSearchService,
+        { provide: PrismaService, useValue: {} },
         { provide: ConfigService, useValue: config },
-        { provide: BenchmarkSearchRepository, useValue: { searchNaive, search, searchText } },
+        { provide: BenchmarkSearchRepository, useValue: { searchNaive, search, searchNamed, searchText } },
         { provide: BenchmarkSearchDocumentBuilder, useValue: {} },
         { provide: EmbeddingService, useValue: { embedQuery, specId: 'embedding-spec' } },
         { provide: APP_GUARD, useClass: OriginCsrfGuard },
@@ -58,6 +61,7 @@ describe('Factory legacy full-text search contract', () => {
   afterAll(async () => { await app?.close(); });
   beforeEach(() => {
     jest.clearAllMocks();
+    searchNamed.mockResolvedValue([]);
     searchNaive.mockResolvedValue([
       { ...row('test-a'), datasetId: 'subset-a', datasetDescription: 'Dataset A' },
       row('test-b'),
@@ -86,6 +90,7 @@ describe('Factory legacy full-text search contract', () => {
       });
     expect(searchNaive).toHaveBeenCalledTimes(1);
     expect(searchNaive).toHaveBeenCalledWith('language', 2);
+    expect(searchNamed).not.toHaveBeenCalled();
   });
 
   it('rejects blank queries and oversized result requests', async () => {
@@ -97,6 +102,7 @@ describe('Factory legacy full-text search contract', () => {
     expect(embedQuery).not.toHaveBeenCalled();
     expect(search).not.toHaveBeenCalled();
     expect(searchText).not.toHaveBeenCalled();
+    expect(searchNamed).not.toHaveBeenCalled();
     await request(app.getHttpServer()).post(path)
       .set('Authorization', 'Bearer factory-token')
       .send({ query: 'language', top_k: 101 }).expect(400);
@@ -122,6 +128,7 @@ describe('Factory legacy full-text search contract', () => {
     await request(app.getHttpServer()).post(nativePath)
       .send({ query: 'medicine', top_k: 2 }).expect(401);
     expect(embedQuery).not.toHaveBeenCalled();
+    expect(searchNamed).not.toHaveBeenCalled();
     embedQuery.mockResolvedValue({ values: [1, 0], dimensions: 2 });
     search.mockResolvedValue([{ testId: 'remote-test', document: 'Medical Test',
       vectorScore: 0.8, score: 0.9, sourceUpdatedAt: new Date('2026-10-01T00:00:00.000Z') }]);
@@ -148,5 +155,21 @@ describe('Factory legacy full-text search contract', () => {
           score: 0.6, source_updated_at: '2026-10-06T00:00:00.000Z' }],
       });
     expect(searchNaive).not.toHaveBeenCalled();
+  });
+
+  it('returns named native candidates through the same token guard without calling embeddings', async () => {
+    const sourceUpdatedAt = new Date('2026-11-16T10:00:00.000Z');
+    searchNamed.mockResolvedValue([{ testId: 'mera-test', document: 'MERA Text 2.0: IFEval',
+      score: 1, vectorScore: 0, sourceUpdatedAt }]);
+    await request(app.getHttpServer()).post(`${path}-agent`)
+      .set('Authorization', 'Bearer factory-token')
+      .send({ query: ' МЕРА Text2.0 ', top_k: 3 }).expect(201, {
+        retrieval_version: 'postgres-name-v1',
+        candidates: [{ benchmark_id: 'mera-test', benchmark_description: 'MERA Text 2.0: IFEval',
+          score: 1, source_updated_at: sourceUpdatedAt.toISOString() }],
+      });
+    expect(searchNamed).toHaveBeenCalledWith('МЕРА Text2.0', 3);
+    expect(embedQuery).not.toHaveBeenCalled();
+    expect(search).not.toHaveBeenCalled();
   });
 });

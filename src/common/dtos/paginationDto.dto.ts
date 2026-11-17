@@ -1,5 +1,5 @@
 import { Transform } from 'class-transformer';
-import { IsEnum, IsNumber, IsOptional, IsString, Min } from 'class-validator';
+import { IsEnum, IsInt, IsOptional, IsString, Min } from 'class-validator';
 import { SortDirection } from '@/common/enums/sortDirection.enum';
 
 export class PaginationDto {
@@ -8,14 +8,14 @@ export class PaginationDto {
   search?: string;
 
   @IsOptional()
-  @Transform(({ value }) => parseInt(value, 10))
-  @IsNumber()
+  @Transform(({ value }) => 'string' === typeof value || 'number' === typeof value ? Number(value) : NaN)
+  @IsInt()
   @Min(1, { message: 'Page number must be greater than 0' })
   page: number = 1;
 
   @IsOptional()
-  @Transform(({ value }) => parseInt(value, 10))
-  @IsNumber()
+  @Transform(({ value }) => 'string' === typeof value || 'number' === typeof value ? Number(value) : NaN)
+  @IsInt()
   @Min(1, { message: 'Limit must be greater than 0' })
   limit: number = 1000;
 
@@ -24,6 +24,6 @@ export class PaginationDto {
   sortColumn?: string;
 
   @IsOptional()
-  @IsEnum(SortDirection, { message: 'Sort direction must be either asc or desc' })
+  @IsEnum(SortDirection, { message: 'Sort direction must be either ASC or DESC' })
   sortDirection?: SortDirection = SortDirection.Desc;
 }

@@ -1,0 +1,14 @@
+model DemoConversationImport {
+  actorId String @map("actor_id") @db.Uuid
+  actor User @relation(fields: [actorId], references: [id], onDelete: Restrict)
+  idempotencyKey String @map("idempotency_key") @db.Uuid
+  requestHash String @map("request_hash") @db.Char(64)
+  conversationId String @unique @map("conversation_id") @db.Uuid
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  inventorJobId String @map("inventor_job_id") @db.Uuid
+  producerJobId String @map("producer_job_id") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@id([actorId, idempotencyKey])
+  @@map("demo_conversation_imports")
+}

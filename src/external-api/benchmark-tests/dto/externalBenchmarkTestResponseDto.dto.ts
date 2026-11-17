@@ -88,6 +88,9 @@ export class ExternalBenchmarkLinkDto {
 }
 
 export class ExternalBenchmarkTestDto {
+  @ApiProperty({ type: Boolean })
+  isBanking!: boolean;
+
   @ApiProperty({ example: 'mmlu-ru-math' })
   id!: string;
 
@@ -123,6 +126,9 @@ export class ExternalBenchmarkTestDto {
 
   @ApiPropertyOptional({ example: 1000 })
   sizeInSamples?: number;
+
+  @ApiPropertyOptional({ nullable: true, maxLength: 2000, example: 'Другое: объём зависит от конфигурации' })
+  sizeDescription?: string | null;
 
   @ApiPropertyOptional({ example: 45 })
   medianSampleSizeWords?: number;

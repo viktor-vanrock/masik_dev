@@ -19,10 +19,11 @@ import { RecommendationsService } from '@/recommendations/recommendations.servic
 import { ConversationsService } from './conversations.service';
 import { RegenerateHypothesesDto } from './dto/regenerateHypotheses.dto';
 import { RequestRecommendationsDto } from './dto/requestRecommendations.dto';
+import { RetryResponseDto } from './dto/retryResponse.dto';
 import { SendMessageDto } from './dto/sendMessage.dto';
 import { StartBenchmarkCreationDto } from './dto/startBenchmarkCreation.dto';
 import { StartChatDto } from './dto/startChat.dto';
-import { AgentMessageWithId } from './types';
+import { AgentMessageWithId, ResponseStateHandler } from './types';
 import type { RequestUser } from '@/common/types/request.type';
 
 @UseGuards(WsJwtAuthGuard)
@@ -35,8 +36,8 @@ export class ConversationsGateway implements
 {
   private readonly logger = new Logger(ConversationsGateway.name);
 
-  private readonly socketByConversation = new Map<string, string>();
-  private readonly conversationBySocket = new Map<string, string>();
+  private readonly subscribers = new Map<string, Map<string, Socket>>();
+  private readonly deliveries = new Map<string, Promise<void>>();
 
   constructor(
     private readonly service: ConversationsService,
@@ -44,8 +45,8 @@ export class ConversationsGateway implements
     private readonly wsJwtAuthGuard: WsJwtAuthGuard
   ) {}
 
-  handleConnection(client: Socket): void {
-    const user = this.wsJwtAuthGuard.authenticate(client);
+  async handleConnection(client: Socket): Promise<void> {
+    const user = await this.wsJwtAuthGuard.authenticate(client);
     if (!user) {
       client.disconnect(true);
       return;
@@ -56,14 +57,15 @@ export class ConversationsGateway implements
   }
 
   handleDisconnect(client: Socket): void {
-    const conversationId = this.conversationBySocket.get(client.id);
-    this.logger.log(
-      `Client disconnected: ${client.id}, conversationId="${conversationId ?? 'n/a'}"`
-    );
+    for (const [conversationId, clients] of this.subscribers) {
+      clients.delete(client.id);
+      if (!clients.size) this.subscribers.delete(conversationId);
+    }
+    this.logger.log(`Client disconnected: ${client.id}`);
+  }
 
-    if (!conversationId) return;
-    this.service.closeSession(conversationId);
-    this.cleanupSocket(conversationId);
+  revokeConversationSubscribers(conversationId: string): void {
+    this.subscribers.delete(conversationId);
   }
 
   @SubscribeMessage(WsEvent.StartChat)
@@ -75,15 +77,18 @@ export class ConversationsGateway implements
     try {
       const conversationId = await this.service.startChat({
         conversationId: body?.conversationId,
+        sourceTestId: body?.sourceTestId,
+        requestId: body?.requestId,
         userId: user.id,
         onAgent: (payload) => this.pushAgentMessage(client, payload),
         onHypotheses: (generation) =>
           this.pushHypothesesGenerated(client, generation),
+        onResponseState: (payload) => this.pushResponseState(client, payload),
       });
 
       this.bindSocket(client, conversationId);
 
-      client.emit(WsEvent.ChatStarted, { conversationId });
+      await this.emitToSubscribers(client, conversationId, WsEvent.ChatStarted, { conversationId });
     } catch (error) {
       this.handleError(client, error, 'Failed to start chat');
     }
@@ -102,13 +107,34 @@ export class ConversationsGateway implements
         kind: body.kind,
         value: body.value,
         label: body.label,
+        requestId: body.requestId,
         onAgent: (payload) => this.pushAgentMessage(client, payload),
         onHypotheses: (generation) =>
           this.pushHypothesesGenerated(client, generation),
+        onResponseState: (payload) => this.pushResponseState(client, payload),
       });
       this.bindSocket(client, body.conversationId);
     } catch (error) {
       this.handleError(client, error, 'Failed to send message');
+    }
+  }
+
+  @SubscribeMessage(WsEvent.RetryResponse)
+  async onRetryResponse(
+    @ConnectedSocket() client: Socket,
+    @WsCurrentUser() user: RequestUser,
+    @MessageBody() body: RetryResponseDto
+  ): Promise<void> {
+    try {
+      await this.service.retryResponse({
+        ...body, userId: user.id,
+        onAgent: (payload) => this.pushAgentMessage(client, payload),
+        onHypotheses: (generation) => this.pushHypothesesGenerated(client, generation),
+        onResponseState: (payload) => this.pushResponseState(client, payload),
+      });
+      this.bindSocket(client, body.conversationId);
+    } catch (error) {
+      this.handleError(client, error, 'Failed to retry response');
     }
   }
 
@@ -136,7 +162,7 @@ export class ConversationsGateway implements
       this.bindSocket(client, request.conversationId);
 
       // Pending request уже сохранён в PostgreSQL до обращения к моделям.
-      client.emit(WsEvent.RecommendationRequestAccepted, {
+      await this.emitToSubscribers(client, request.conversationId, WsEvent.RecommendationRequestAccepted, {
         requestId: request.id,
         conversationId: request.conversationId,
         status: request.status,
@@ -144,7 +170,7 @@ export class ConversationsGateway implements
       });
 
       const result = await this.service.executeRecommendationRequest(request);
-      client.emit(WsEvent.RecommendationResult, result);
+      await this.emitToSubscribers(client, request.conversationId, WsEvent.RecommendationResult, result);
     } catch (error) {
       this.handleError(
         client,
@@ -173,10 +199,11 @@ export class ConversationsGateway implements
 
       const update = await this.recommendationsService.updateStatus({
         id: body.recommendationId,
+        userId: user.id,
         status: RecommendationStatus.selected,
       });
 
-      client.emit(WsEvent.RecommendationUpdated, update.recommendation);
+      await this.emitToSubscribers(client, update.recommendation.conversationId, WsEvent.RecommendationUpdated, update.recommendation);
       if (!update.transitioned) return;
       await this.service.sendUserMessage({
         userId: user.id, conversationId: recommendation.conversationId,
@@ -208,10 +235,11 @@ export class ConversationsGateway implements
 
       const update = await this.recommendationsService.updateStatus({
         id: body.recommendationId,
+        userId: user.id,
         status: RecommendationStatus.rejected,
       });
 
-      client.emit(WsEvent.RecommendationUpdated, update.recommendation);
+      await this.emitToSubscribers(client, update.recommendation.conversationId, WsEvent.RecommendationUpdated, update.recommendation);
 
       if (!update.transitioned) return;
       await this.service.sendUserMessage({
@@ -238,12 +266,13 @@ export class ConversationsGateway implements
       await this.service.startBenchmarkCreation({
         userId: user.id,
         conversationId: body.conversationId,
+        initialMessage: body.initialMessage,
         onAgent: (payload) => this.pushAgentMessage(client, payload),
         onHypotheses: (generation) =>
           this.pushHypothesesGenerated(client, generation),
       });
       this.bindSocket(client, body.conversationId);
-      client.emit(WsEvent.BenchmarkCreationStarted, {
+      await this.emitToSubscribers(client, body.conversationId, WsEvent.BenchmarkCreationStarted, {
         conversationId: body.conversationId,
       });
     } catch (error) {
@@ -275,48 +304,75 @@ export class ConversationsGateway implements
   }
 
   private bindSocket(client: Socket, conversationId: string): void {
-    const previousConversation = this.conversationBySocket.get(client.id);
-    if (previousConversation && previousConversation !== conversationId) {
-      this.service.closeSession(previousConversation);
-      this.cleanupSocket(previousConversation);
+    for (const [previousId, clients] of this.subscribers) {
+      if (previousId === conversationId) continue;
+      clients.delete(client.id);
+      if (!clients.size) this.subscribers.delete(previousId);
     }
-
-    const previous = this.socketByConversation.get(conversationId);
-    if (previous && previous !== client.id) {
-      this.conversationBySocket.delete(previous);
-    }
-    this.socketByConversation.set(conversationId, client.id);
-    this.conversationBySocket.set(client.id, conversationId);
+    const clients = this.subscribers.get(conversationId) ?? new Map<string, Socket>();
+    clients.set(client.id, client);
+    this.subscribers.set(conversationId, clients);
   }
 
-  private cleanupSocket(conversationId: string): void {
-    const socketId = this.socketByConversation.get(conversationId);
-    if (socketId) {
-      this.conversationBySocket.delete(socketId);
+  private async emitToSubscribers(client: Socket, conversationId: string | undefined, event: WsEvent, payload: unknown): Promise<void> {
+    if (!conversationId) {
+      if (client.connected !== false) client.emit(event, payload);
+      return;
     }
-    this.socketByConversation.delete(conversationId);
+    const previous = this.deliveries.get(conversationId) ?? Promise.resolve();
+    const delivery = previous.catch(() => undefined).then(async () => {
+      try {
+        // A transfer can commit while an old startChat is still binding its socket.
+        const ownerId = await this.service.currentOwnerId(conversationId);
+        const subscribers = this.subscribers.get(conversationId);
+        const recipients = new Map(subscribers);
+        recipients.set(client.id, client);
+        for (const subscriber of recipients.values()) {
+          if (subscriber.data?.user?.id === ownerId && ownerId && subscriber.connected !== false) subscriber.emit(event, payload);
+          else subscribers?.delete(subscriber.id);
+        }
+      } catch {
+        this.logger.warn(`Conversation delivery skipped: conversationId="${conversationId}"`);
+      }
+    });
+    this.deliveries.set(conversationId, delivery);
+    void delivery.finally(() => {
+      if (this.deliveries.get(conversationId) === delivery) this.deliveries.delete(conversationId);
+    }).catch(() => undefined);
+    return delivery;
+  }
+
+  private pushResponseState(client: Socket, payload: Parameters<ResponseStateHandler>[0]): void {
+    void this.emitToSubscribers(client, payload.conversationId, WsEvent.ResponseState, payload);
   }
 
   private pushAgentMessage(
     client: Socket,
     payload: AgentMessageWithId
   ): void {
-    if (payload.type === AgentMessageType.Recommendations) {
-      client.emit(WsEvent.RecommendationResult, {
-        status: 'completed', requestId: payload.id, conversationId: payload.conversationId,
-        retrievalVersion: 'interviewer-tool-v1', label: payload.content.label,
-        recommendations: payload.recommendations, explanations: payload.content.benchmarks,
+    if (AgentMessageType.Progress === payload.type) {
+      void this.emitToSubscribers(client, payload.conversationId, WsEvent.AgentProgress, {
+        conversationId: payload.conversationId, requestId: payload.requestId, attempt: payload.attempt, message: payload.content.message,
       });
       return;
     }
-    client.emit(WsEvent.AgentMessage, payload);
+    if (payload.type === AgentMessageType.Recommendations) {
+      void this.emitToSubscribers(client, payload.conversationId, WsEvent.RecommendationResult, {
+        status: 'completed', requestId: payload.id, conversationId: payload.conversationId,
+        retrievalVersion: 'interviewer-tool-v1', label: payload.content.label,
+        recommendations: payload.recommendations, explanations: payload.content.benchmarks,
+        ...(payload.turnComplete !== undefined ? { turnComplete: payload.turnComplete } : {}),
+      });
+      return;
+    }
+    void this.emitToSubscribers(client, payload.conversationId, WsEvent.AgentMessage, payload);
   }
 
   private pushHypothesesGenerated(
     client: Socket,
     generation: HypothesisGenerationWithHypotheses
   ): void {
-    client.emit(WsEvent.HypothesesGenerated, generation);
+    void this.emitToSubscribers(client, generation.conversationId, WsEvent.HypothesesGenerated, generation);
   }
 
   private handleError(client: Socket, error: unknown, fallback: string): void {

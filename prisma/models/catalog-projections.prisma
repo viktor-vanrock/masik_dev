@@ -34,6 +34,7 @@ model CatalogTestProjection {
   shortDescription String?   @map("short_description") @db.Text
   taskDescription  String?   @map("task_description") @db.Text
   sizeInSamples    Int?      @map("size_in_samples")
+  sizeDescription  String?   @map("size_description") @db.Text
   macroGroupId     String?   @map("macro_group_id") @db.Uuid
   taskTypeId       String?   @map("task_type_id") @db.Uuid
   languageId       String?   @map("language_id") @db.Uuid

@@ -11,11 +11,13 @@ import { PrismaService } from '@/prisma/prisma.service';
 import { BenchmarkTestReadScope } from '../benchmark-test/benchmark-test-read-scope';
 import { BenchmarkType, ModelScoreType } from '../benchmark-test/types';
 import { DictionaryRefType } from '../settings/dictionary.types';
+import { canonicalAbilityTags, localizeTaxonomyRef, TaxonomyGroup } from '../settings/taxonomy-labels';
 
 type CatalogEntryRow = {
   id: string;
   testId: string;
   status: BenchmarkValidationStatus;
+  isBanking: boolean;
   authorId: string | null;
   sourceConversationId: string | null;
   rejectionReason: string | null;
@@ -26,12 +28,20 @@ type CatalogEntryRow = {
 
 const metricResultInclude = {
   metric: { select: { id: true, name: true } },
-  model: { select: { id: true, name: true, isOpenSource: true } },
+  model: { select: { id: true, name: true, isOpenSource: true, architecture: true } },
 } satisfies Prisma.MetricResultInclude;
 
 type MetricResultRow = Prisma.MetricResultGetPayload<{
   include: typeof metricResultInclude;
 }>;
+
+function finiteMetadataNumber(value: unknown): number | undefined {
+  if (typeof value !== 'number' && (typeof value !== 'string' || !value.trim())) {
+    return undefined;
+  }
+  const number = Number(value);
+  return Number.isFinite(number) ? number : undefined;
+}
 
 @Injectable()
 export class CatalogTestProjectionHydrator {
@@ -67,6 +77,7 @@ export class CatalogTestProjectionHydrator {
         id: true,
         testId: true,
         status: true,
+        isBanking: true,
         authorId: true,
         sourceConversationId: true,
         rejectionReason: true,
@@ -152,9 +163,9 @@ export class CatalogTestProjectionHydrator {
       resultsByTestId.set(result.testId, bucket);
     }
     const dictionaries = {
-      macroGroups: this.refMap(macroGroups),
-      subGroups: this.refMap(subGroups),
-      abilityTaxons: this.refMap(abilityTaxons),
+      macroGroups: this.refMap(macroGroups, 'macroGroups'),
+      subGroups: this.refMap(subGroups, 'subGroups'),
+      abilityTaxons: this.refMap(abilityTaxons, 'abilityTaxons'),
       taskTypes: this.refMap(taskTypes),
       modalities: this.refMap(modalities),
       languages: this.refMap(languages),
@@ -206,6 +217,7 @@ export class CatalogTestProjectionHydrator {
     return {
       id: snapshot.id.toLowerCase(),
       suiteId: specification.suiteId.toLowerCase(),
+      isBanking: catalogEntry?.isBanking ?? false,
       name: specification.name,
       nameEn: specification.nameEn,
       description: specification.description ?? suite?.description ?? '',
@@ -247,9 +259,10 @@ export class CatalogTestProjectionHydrator {
         specification.capabilityIds,
         dictionaries.capabilities
       ),
-      abilityTags: [...specification.abilityTags],
+      abilityTags: canonicalAbilityTags(specification.abilityTags),
       skills: [...specification.skills],
       sizeInSamples: specification.sizeInSamples,
+      sizeDescription: specification.sizeDescription ?? null,
       medianSampleSizeWords: specification.medianSampleSizeWords,
       requestLengthDist: { ...specification.requestLengthDist },
       responseLengthDist: { ...specification.responseLengthDist },
@@ -268,8 +281,12 @@ export class CatalogTestProjectionHydrator {
       requiredGigaChatQualityLevel:
         specification.requiredGigaChatQualityLevel,
       scores: this.toMetricScores(metricResults),
+      ...(includeCatalogMetadata
+        ? { specificationLocked: !!snapshot.specificationLockedAt || metricResults.length > 0 }
+        : {}),
       datasetSubsamples: specification.datasetSubsamples.map((subsample) => ({
         ...subsample,
+        sizeDescription: subsample.sizeDescription ?? null,
         requestLengthDist: { ...subsample.requestLengthDist },
         responseLengthDist: { ...subsample.responseLengthDist },
         examples: subsample.examples.map((example) => ({ ...example })),
@@ -292,15 +309,22 @@ export class CatalogTestProjectionHydrator {
     const scores = new Map<string, ModelScoreType>();
     for (const result of results) {
       if ('human' === result.modelId.toLocaleLowerCase()) continue;
-      const key = `${result.modelId}:${result.metricId}`;
+      const key = `${result.modelId}:${result.metricId}:${result.sourceMode}`;
       if (scores.has(key)) continue;
+      const metadata = result.metadata as Record<string, unknown>;
+      const auqtc = finiteMetadataNumber(metadata.auqtc);
+      const tokensPerSec = finiteMetadataNumber(metadata.tokensPerSec);
       scores.set(key, {
         modelId: result.modelId,
         modelName: result.model.name,
         metricId: result.metricId,
         metricName: result.metric.name,
         score: Number(result.value),
+        ...(auqtc !== undefined ? { auqtc } : {}),
+        ...(tokensPerSec !== undefined ? { tokensPerSec } : {}),
         isOpenSource: result.model.isOpenSource,
+        ...(result.model.architecture ? { architecture: result.model.architecture } : {}),
+        sourceMode: result.sourceMode,
         isHumanBaseline: false,
         obtainedAt: result.obtainedAt.toISOString(),
       });
@@ -363,12 +387,15 @@ export class CatalogTestProjectionHydrator {
   }
 
   private refMap(
-    rows: Array<{ id: string; name: string; nameEn: string }>
+    rows: Array<{ id: string; name: string; nameEn: string }>,
+    group?: TaxonomyGroup
   ): Map<string, DictionaryRefType> {
     return new Map(
       rows.map((row) => [
         row.id,
-        { id: row.id, name: row.name, nameEn: row.nameEn },
+        group
+          ? localizeTaxonomyRef(group, { id: row.id, name: row.name, nameEn: row.nameEn })
+          : { id: row.id, name: row.name, nameEn: row.nameEn },
       ])
     );
   }
