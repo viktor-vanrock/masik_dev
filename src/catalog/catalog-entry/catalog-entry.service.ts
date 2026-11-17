@@ -13,6 +13,7 @@ import {
   BenchmarkValidationStatus,
   ConversationIntent,
   ConversationStatus,
+  Prisma,
 } from '@/generated/prisma/client';
 import { PrismaService } from '@/prisma/prisma.service';
 import { BenchmarkTestReadScope } from '../benchmark-test/benchmark-test-read-scope';
@@ -23,6 +24,7 @@ import { BenchmarkSearchService } from '../search/benchmark-search.service';
 import { CatalogSubmissionQueryDto } from './dto/catalog-submission-query.dto';
 import { ModerateCatalogEntryDto } from './dto/moderate-catalog-entry.dto';
 import { SubmitCatalogEntryDto } from './dto/submit-catalog-entry.dto';
+import { UpdateCatalogClassificationDto } from './dto/update-catalog-classification.dto';
 
 @Injectable()
 export class CatalogEntryService {
@@ -39,12 +41,14 @@ export class CatalogEntryService {
 
   async submit(
     dto: SubmitCatalogEntryDto,
-    authorId: string
+    authorId: string,
+    tx?: Prisma.TransactionClient
   ): Promise<BenchmarkType | BenchmarkCommandReceiptDto> {
     const { sourceConversationId, ...testDto } = dto;
+    const db = tx ?? this.prisma;
 
     if (sourceConversationId) {
-      const source = await this.prisma.conversation.findFirst({
+      const source = await db.conversation.findFirst({
         where: { id: sourceConversationId, userId: authorId },
         select: { intent: true, status: true },
       });
@@ -62,7 +66,7 @@ export class CatalogEntryService {
         );
       }
 
-      const existing = await this.prisma.catalogEntry.findUnique({
+      const existing = await db.catalogEntry.findUnique({
         where: { sourceConversationId },
         select: { testId: true },
       });
@@ -73,6 +77,7 @@ export class CatalogEntryService {
       }
     }
 
+    if (tx) return this.benchmarkTestService.createSubmission(testDto, authorId, sourceConversationId, tx);
     return this.benchmarkTestService.createSubmission(
       testDto,
       authorId,
@@ -124,6 +129,27 @@ export class CatalogEntryService {
     }
 
     return this.remoteWrites.restoreTest(testId, true, authorId);
+  }
+
+  async updateClassification(
+    testId: string,
+    dto: UpdateCatalogClassificationDto
+  ): Promise<BenchmarkType> {
+    testId = testId.toLowerCase();
+    const [entry, existing] = await Promise.all([
+      this.prisma.catalogEntry.findFirst({ where: { testId, archivedAt: null } }),
+      this.projectionQuery.findById(testId, BenchmarkTestReadScope.Management),
+    ]);
+    if (!entry || !existing) {
+      throw new NotFoundException(`Active catalog entry for Test id "${testId}" was not found`);
+    }
+    // Classification belongs to Catalog and is updated independently of the owner specification.
+    await this.prisma.catalogEntry.update({
+      where: { testId },
+      data: { isBanking: dto.isBanking },
+    });
+    await this.syncSearchDocument(testId);
+    return { ...existing, isBanking: dto.isBanking };
   }
 
   async moderate(
@@ -211,7 +237,7 @@ export class CatalogEntryService {
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : String(error);
       this.logger.error(
-        'Catalog moderation was saved, but the search document could not be synchronized: ' +
+        'Catalog metadata was saved, but the search document could not be synchronized: ' +
           `testId="${testId}", error="${message}"`
       );
     }

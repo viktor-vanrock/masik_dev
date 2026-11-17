@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { ConfigService } from '@nestjs/config';
 import { AgentMessageType } from '@/common/enums/agentMessageType.enum';
 import { Role } from '@/common/enums/role.enum';
 import {
@@ -6,22 +8,35 @@ import {
   ConversationStatus,
   MessageKind,
   MessageRole,
+  Prisma,
 } from '@/generated/prisma/client';
 import { HypothesesService } from '@/hypotheses/hypotheses.service';
 import { RecommendationRequestsService } from '@/recommendations/recommendation-requests.service';
 import { RecommendationsService } from '@/recommendations/recommendations.service';
 import { ConversationsService } from '../conversations.service';
+import { AgentMockService } from '../mock/agent.mock.service';
 import type { AgentMessagePayload } from '../types';
 
 describe('ConversationsService recommendation/interviewer boundary', () => {
   const repository = {
     createConversation: jest.fn(),
     findAll: jest.fn(),
+    findSidebar: jest.fn(),
+    findArchived: jest.fn(),
     findById: jest.fn(),
+    findByIdUnsafe: jest.fn(),
+    isFrozen: jest.fn().mockResolvedValue(false),
+    softDelete: jest.fn(),
     findByIdWithMessages: jest.fn(),
     updateIntent: jest.fn(),
+    update: jest.fn(),
     updateStatus: jest.fn(),
     createMessage: jest.fn(),
+    createUserResponse: jest.fn(),
+    completeResponse: jest.fn(),
+    retryResponse: jest.fn(),
+    findResponseState: jest.fn(),
+    updateResponseProgress: jest.fn(),
     completeWithRecommendation: jest.fn(),
     beginBenchmarkCreation: jest.fn(),
     getAgentContext: jest.fn(),
@@ -42,7 +57,12 @@ describe('ConversationsService recommendation/interviewer boundary', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    repository.isFrozen.mockResolvedValue(false);
     repository.beginBenchmarkCreation.mockResolvedValue(true);
+    repository.createUserResponse.mockImplementation(async (input) => ({ message: { ...input }, created: true,
+      responseState: { requestId: input.id, userMessageId: input.id, status: 'pending', attempt: 1, error: null,
+        updatedAt: new Date().toISOString() },
+    }));
     repository.completeWithRecommendation.mockResolvedValue(true);
     service = new ConversationsService(
       repository,
@@ -55,6 +75,94 @@ describe('ConversationsService recommendation/interviewer boundary', () => {
 
   afterEach(async () => {
     await service.onModuleDestroy();
+  });
+
+  describe('updateConversation', () => {
+    const actor = { id: 'user-id', username: 'user', role: Role.User };
+
+    it('updates title for the conversation owner', async () => {
+      const conversation = conversationRecord();
+      const { agentContext, improvementSource, ...updated } = conversationRecord({ title: 'Updated' });
+      void agentContext;
+      void improvementSource;
+      repository.findByIdUnsafe.mockResolvedValue(conversation);
+      repository.update.mockResolvedValue(updated);
+
+      await expect(service.updateConversation(conversation.id, actor, { title: 'Updated' }))
+        .resolves.toEqual(updated);
+      expect(repository.update).toHaveBeenCalledWith(conversation.id, actor.id, { title: 'Updated' });
+    });
+
+    it('persists pin changes for the conversation owner', async () => {
+      const conversation = conversationRecord();
+      const { agentContext, improvementSource, ...updated } = conversationRecord({ pinnedDate: new Date() });
+      void agentContext;
+      void improvementSource;
+      repository.findByIdUnsafe.mockResolvedValue(conversation);
+      repository.update.mockResolvedValue(updated);
+
+      await expect(service.updateConversation(conversation.id, actor, { isPinned: true }))
+        .resolves.toEqual(updated);
+      expect(repository.update).toHaveBeenCalledWith(conversation.id, actor.id, { pinnedDate: expect.any(Date) });
+    });
+
+    it('keeps the first pin date when pinning an already pinned conversation again', async () => {
+      const pinnedDate = new Date('2026-10-29T12:00:00.000Z');
+      const conversation = conversationRecord({ pinnedDate });
+      repository.findByIdUnsafe.mockResolvedValue(conversation);
+
+      await expect(service.updateConversation(conversation.id, actor, { isPinned: true }))
+        .resolves.toMatchObject({ pinnedDate });
+      expect(repository.update).not.toHaveBeenCalled();
+    });
+
+    it('clears the pin date when the owner unpins a conversation', async () => {
+      const conversation = conversationRecord({ pinnedDate: new Date('2026-10-29T12:00:00.000Z') });
+      repository.findByIdUnsafe.mockResolvedValue(conversation);
+      repository.update.mockResolvedValue({ ...conversation, pinnedDate: null });
+
+      await service.updateConversation(conversation.id, actor, { isPinned: false });
+
+      expect(repository.update).toHaveBeenCalledWith(conversation.id, actor.id, { pinnedDate: null });
+    });
+
+    it('throws NotFoundException when conversation does not exist', async () => {
+      repository.findByIdUnsafe.mockResolvedValue(null);
+      await expect(service.updateConversation('missing-id', actor, { title: 'Updated' }))
+        .rejects.toThrow('Conversation "missing-id" was not found');
+    });
+
+    it('throws ForbiddenException when user is not the owner', async () => {
+      repository.findByIdUnsafe.mockResolvedValue(conversationRecord({ userId: 'other-user' }));
+      await expect(service.updateConversation(conversationRecord().id, actor, { title: 'Updated' }))
+        .rejects.toThrow('Access denied to conversation');
+    });
+
+    it('handles Prisma P2025 as NotFoundException', async () => {
+      const conversation = conversationRecord();
+      repository.findByIdUnsafe.mockResolvedValue(conversation);
+      repository.update.mockRejectedValue(new Prisma.PrismaClientKnownRequestError('missing record', {
+        code: 'P2025', clientVersion: 'test',
+      }));
+      await expect(service.updateConversation(conversation.id, actor, { title: 'Updated' }))
+        .rejects.toThrow(`Conversation "${conversation.id}" was not found`);
+    });
+  });
+
+  it('delegates sidebar pages for the authenticated owner', async () => {
+    const actor = { id: 'user-id', username: 'user', role: Role.User };
+    const page = { pinned: [], data: [], total: 0, pageSize: 20 };
+    repository.findSidebar.mockResolvedValue(page);
+    await expect(service.findSidebar(2, actor)).resolves.toEqual(page);
+    expect(repository.findSidebar).toHaveBeenCalledWith(2, actor.id);
+  });
+
+  it('delegates archive pages for the authenticated owner', async () => {
+    const actor = { id: 'user-id', username: 'user', role: Role.User };
+    const page = { data: [], total: 0, pageSize: 20 };
+    repository.findArchived.mockResolvedValue(page);
+    await expect(service.findArchived(2, actor)).resolves.toEqual(page);
+    expect(repository.findArchived).toHaveBeenCalledWith(2, actor.id);
   });
 
   it('scopes ordinary HTTP list reads to the authenticated owner', async () => {
@@ -154,6 +262,51 @@ describe('ConversationsService recommendation/interviewer boundary', () => {
     }
   );
 
+  it('does not request contacts for a completed mock result', async () => {
+    const conversation = conversationRecord({ status: ConversationStatus.completed });
+    const mockService = new ConversationsService(repository, new AgentMockService(), recommendationRequests,
+      hypotheses, recommendations, undefined, new ConfigService({ nodeEnv: 'dev' }));
+    const messages = [{ id: 'result-id', role: 'agent', kind: 'result', content: 'mock',
+      options: { resultKey: 'mock_draft_ready', status: 'done' } }];
+    repository.findByIdWithMessages.mockResolvedValue({ ...conversation, messages, recommendations: [], recommendationRequests: [] });
+    const actor = { id: conversation.userId, username: 'demo', role: Role.Demo };
+    await expect(mockService.findByIdWithMessages(conversation.id, actor)).resolves.not.toHaveProperty('demoRequest');
+    repository.findByIdWithMessages.mockResolvedValue({ ...conversation, status: ConversationStatus.active,
+      messages, recommendations: [], recommendationRequests: [] });
+    await expect(mockService.findByIdWithMessages(conversation.id, actor)).resolves.not.toHaveProperty('demoRequest');
+  });
+
+  it.each([
+    { status: ConversationStatus.active, imported: false, mode: 'prepare_only', ready: true },
+    { status: ConversationStatus.completed, imported: false, mode: 'prepare_only', ready: false },
+    { status: ConversationStatus.active, imported: true, mode: 'prepare_only', ready: false },
+    { status: ConversationStatus.active, imported: false, mode: 'execute', ready: false },
+  ])('offers contacts only for an unfinished live saved DEMO Brief: %s', async ({ status, imported, mode, ready }) => {
+    const context = JSON.parse(readFileSync(`${__dirname}/../../../test/fixtures/demo-prepared-context.json`, 'utf8')) as Prisma.JsonObject;
+    if (imported) context.demo_import = { kind: 'demo_import' };
+    const conversation = conversationRecord({ status, agentContext: context });
+    repository.findByIdWithMessages.mockResolvedValue({ ...conversation, messages: [], recommendations: [], recommendationRequests: [] });
+    repository.getAgentContext.mockResolvedValue({ agentContext: context, executionMode: mode });
+    const detail = await service.findByIdWithMessages(conversation.id, { id: conversation.userId, username: 'demo', role: Role.Demo });
+    expect(Boolean(detail.demoRequest)).toBe(ready);
+  });
+
+  it.each([
+    { mock: true, environment: 'dev', complete: true },
+    { mock: true, environment: 'production', complete: false },
+    { mock: false, environment: 'dev', complete: false },
+  ])('completes a mock result only from the local DEV agent: %s', async ({ mock, environment, complete }) => {
+    const localAgent = mock ? new AgentMockService() : agent;
+    const localService = new ConversationsService(repository, localAgent, recommendationRequests,
+      hypotheses, recommendations, undefined, new ConfigService({ nodeEnv: environment }));
+    repository.createMessage.mockResolvedValue({ id: 'result' });
+    const payload: AgentMessagePayload = { type: AgentMessageType.Result, isFinal: true,
+      content: { kind: 'result', label: 'Mock draft', status: 'done', resultKey: 'mock_draft_ready' } };
+    await localService['saveAgentMessage'](payload, { conversationId: 'chat', role: 'agent', kind: 'result', content: 'Mock draft' });
+    expect(repository.createMessage.mock.calls[0][0].completeDemo).toBe(complete ? true : undefined);
+    await localService.onModuleDestroy();
+  });
+
   it('connects the conversational Interviewer for a fresh conversation', async () => {
     const conversation = conversationRecord();
     repository.createConversation.mockResolvedValue(conversation);
@@ -167,6 +320,16 @@ describe('ConversationsService recommendation/interviewer boundary', () => {
 
     expect(agent.connect).toHaveBeenCalledWith(conversation.id);
     expect(agent.send).toHaveBeenCalledWith(conversation.id, expect.objectContaining({ type: 'init', intent: null }));
+  });
+
+  it.each([
+    { sourceTestId: 'source' },
+    { requestId: '11111111-1111-4111-8111-111111111111' },
+    { sourceTestId: 'source', requestId: '11111111-1111-4111-8111-111111111111', conversationId: 'existing' },
+  ])('rejects ambiguous improvement creation or resume without creating a conversation: %s', async (params) => {
+    await expect(service.startChat({ ...params, userId: 'owner', onAgent: jest.fn() })).rejects.toMatchObject({ status: 400 });
+    expect(repository.createConversation).not.toHaveBeenCalled();
+    expect(agent.connect).not.toHaveBeenCalled();
   });
 
   it('keeps chat available while durable generation is running without restarting generation', async () => {
@@ -257,6 +420,36 @@ describe('ConversationsService recommendation/interviewer boundary', () => {
     }));
     expect(repository.updateStatus).not.toHaveBeenCalled();
     expect(agent.close).not.toHaveBeenCalled();
+  });
+
+  it('persists brief_ready without a job and restores its result status after reconnect', async () => {
+    const conversation = conversationRecord({ intent: ConversationIntent.create_new });
+    repository.findById.mockResolvedValue(conversation);
+    const detail = { ...conversation, messages: [], recommendations: [], recommendationRequests: [] };
+    repository.findByIdWithMessages.mockResolvedValue(detail);
+    let saved: Record<string, unknown> = {};
+    repository.createMessage.mockImplementation(async (input) => {
+      saved = { ...input, id: 'prepared-message', createdAt: new Date() };
+      return saved;
+    });
+    let subscriber: ((payload: AgentMessagePayload) => void) | undefined;
+    agent.onMessage.mockImplementation((_id, callback) => { subscriber = callback; });
+    const onAgent = jest.fn();
+    await service.startChat({ conversationId: conversation.id, userId: conversation.userId, onAgent });
+    const content = { kind: 'result' as const, label: 'Оставьте контакты — пришлём результат позже.', status: 'brief_ready' as const };
+    subscriber?.({ type: AgentMessageType.Result, isFinal: true, content });
+    await flushPromises();
+    expect(repository.createMessage).toHaveBeenCalledWith(expect.objectContaining({
+      kind: MessageKind.result, options: { status: 'brief_ready' },
+    }));
+    expect(onAgent).toHaveBeenCalledWith(expect.objectContaining({ content, isFinal: true }));
+    expect(repository.updateStatus).not.toHaveBeenCalled();
+    service.closeSession(conversation.id);
+    repository.findByIdWithMessages.mockResolvedValue({ ...detail, messages: [saved] });
+    await service.startChat({ conversationId: conversation.id, userId: conversation.userId, onAgent });
+    expect(agent.send).toHaveBeenLastCalledWith(conversation.id, expect.objectContaining({ history: [
+      { id: 'prepared-message', role: 'agent', content },
+    ] }));
   });
 
   it('forwards explicit creation intent and rejection after the atomic transition', async () => {
@@ -483,11 +676,52 @@ describe('ConversationsService recommendation/interviewer boundary', () => {
     expect(onAgent).toHaveBeenCalledWith({
       type: AgentMessageType.Error,
       isFinal: true,
-      content: { message: 'upstream overloaded' },
+      content: { message: 'Соединение с сервисом ответов прервано.' },
       conversationId: conversation.id,
     });
     expect(agent.close).toHaveBeenCalledWith(conversation.id);
     expect(repository.createMessage).not.toHaveBeenCalled();
+  });
+
+  it('opens frozen DEMO chats read-only and denies model operations before dispatch', async () => {
+    const conversation = conversationRecord({ intent: ConversationIntent.find_existing });
+    repository.findById.mockResolvedValue(conversation);
+    repository.isFrozen.mockResolvedValue(true);
+    const params = { userId: conversation.userId, conversationId: conversation.id, onAgent: jest.fn() };
+    expect(await service.startChat(params)).toBe(conversation.id);
+    for (const operation of [
+      () => service.sendUserMessage({ ...params, kind: 'text', value: 'Change' }),
+      () => service.sendUserMessage({ ...params, kind: 'option', value: 'Change' }),
+      () => service.startBenchmarkCreation(params),
+      () => service.regenerateHypotheses(params),
+      () => service.requestRecommendations({ ...params, query: 'Search' }),
+    ]) await expect(operation()).rejects.toMatchObject({ status: 403 });
+    expect(agent.connect).not.toHaveBeenCalled();
+    expect(agent.send).not.toHaveBeenCalled();
+    expect(repository.createUserResponse).not.toHaveBeenCalled();
+    expect(repository.updateIntent).not.toHaveBeenCalled();
+    expect(repository.beginBenchmarkCreation).not.toHaveBeenCalled();
+  });
+
+  it('closes a deleted active chat and ignores queued frames after the durable deletion', async () => {
+    const conversation = conversationRecord({ intent: ConversationIntent.create_new });
+    repository.findById.mockResolvedValue(conversation);
+    repository.findByIdWithMessages.mockResolvedValue({ ...conversation, messages: [], recommendations: [], recommendationRequests: [] });
+    let subscriber: ((payload: AgentMessagePayload) => void) | undefined;
+    agent.onMessage.mockImplementation((_id, callback) => { subscriber = callback; });
+    const onAgent = jest.fn();
+    await service.startChat({ userId: conversation.userId, conversationId: conversation.id, onAgent });
+    await service.deleteConversation(conversation.id, { id: conversation.userId, username: 'owner', role: Role.User });
+    expect(repository.softDelete).toHaveBeenCalledWith(conversation.id, conversation.userId);
+    expect(agent.close).toHaveBeenCalledWith(conversation.id);
+    subscriber?.(question('Late reply'));
+    await flushPromises();
+    expect(repository.createMessage).not.toHaveBeenCalled();
+    expect(onAgent).not.toHaveBeenCalled();
+    repository.findById.mockResolvedValue(null);
+    await expect(service.startChat({ userId: conversation.userId, conversationId: conversation.id, onAgent }))
+      .rejects.toMatchObject({ status: 404 });
+    expect(repository.createConversation).not.toHaveBeenCalled();
   });
 
   it('keeps processing conversational frames after a completed result', async () => {
@@ -555,7 +789,8 @@ describe('ConversationsService recommendation/interviewer boundary', () => {
     subscriber?.({ type: AgentMessageType.Message, isFinal: false, eventId: textId,
       content: { kind: 'text', label: 'Можно выбрать или создать свой.' } });
     await flushPromises();
-    expect(repository.createMessage).not.toHaveBeenCalled();
+    expect(repository.createMessage).toHaveBeenCalledTimes(1);
+    expect(repository.createMessage).toHaveBeenCalledWith(expect.objectContaining({ id: cardsId }));
     expect(agent.acknowledgeMessage).not.toHaveBeenCalled();
     releaseCards();
     await flushPromises();
@@ -589,10 +824,10 @@ describe('ConversationsService recommendation/interviewer boundary', () => {
       kind: 'text', value: 'А как вообще работают метрики?', onAgent });
     await service.sendUserMessage({ conversationId: conversation.id, userId: conversation.userId,
       kind: 'recommendation_rejected', value: 'remote-test', onAgent });
-    expect(agent.send).toHaveBeenCalledWith(conversation.id, { type: 'message',
-      content: { kind: 'text', label: 'А как вообще работают метрики?' } });
-    expect(agent.send).toHaveBeenCalledWith(conversation.id, { type: 'message',
-      content: { kind: 'recommendation_rejected', testId: 'remote-test' } });
+    expect(agent.send).toHaveBeenCalledWith(conversation.id, expect.objectContaining({ type: 'message',
+      requestId: expect.any(String), attempt: 1, content: { kind: 'text', label: 'А как вообще работают метрики?' } }));
+    expect(agent.send).toHaveBeenCalledWith(conversation.id, expect.objectContaining({ type: 'message',
+      requestId: expect.any(String), attempt: 1, content: { kind: 'recommendation_rejected', testId: 'remote-test' } }));
     expect(repository.updateIntent).toHaveBeenCalledWith(conversation.id, ConversationIntent.create_new);
   });
 });
@@ -606,7 +841,13 @@ function conversationRecord(
     userId: 'user-id',
     status: ConversationStatus.active,
     intent: null,
+    title: null,
+    isArchived: false,
+    isDeleted: false,
+    deletedAt: null,
+    pinnedDate: null,
     agentContext: null,
+    improvementSource: null,
     createdAt: now,
     updatedAt: now,
     ...overrides,

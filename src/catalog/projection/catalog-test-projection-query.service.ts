@@ -6,6 +6,7 @@ import { BenchmarkType } from '../benchmark-test/types';
 import { CatalogSubmissionQueryDto } from '../catalog-entry/dto/catalog-submission-query.dto';
 import { CatalogQueryDto } from '../catalog-view/dto/catalogQuery.dto';
 import { BenchmarkGroupType } from '../catalog-view/types';
+import { canonicalAbilityTags } from '../settings/taxonomy-labels';
 import { CatalogTestProjectionHydrator } from './catalog-test-projection-hydrator.service';
 import { CatalogTestProjectionSqlRepository } from './catalog-test-projection-sql.repository';
 
@@ -57,11 +58,12 @@ export class CatalogTestProjectionQueryService {
     };
   }
 
-  getPublishedStringFilterOptions(): Promise<{
+  async getPublishedStringFilterOptions(): Promise<{
     skills: string[];
     abilityTags: string[];
   }> {
-    return this.queries.getPublishedStringFilterOptions();
+    const options = await this.queries.getPublishedStringFilterOptions();
+    return { ...options, abilityTags: canonicalAbilityTags(options.abilityTags).sort() };
   }
 
   async findGrouped(

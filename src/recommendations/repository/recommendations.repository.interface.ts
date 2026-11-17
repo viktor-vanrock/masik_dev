@@ -32,5 +32,6 @@ export abstract class IRecommendationsRepository {
   abstract updatePendingStatus(
     id: string,
     status: RecommendationStatus,
+    userId?: string,
   ): Promise<Nullable<Recommendation>>;
 }

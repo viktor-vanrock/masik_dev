@@ -7,8 +7,10 @@ describe('RecommendationsRepository transitions', () => {
     updateMany: jest.fn(),
     findUniqueOrThrow: jest.fn(),
     findFirst: jest.fn(),
+    findUnique: jest.fn(),
   };
   const transaction = jest.fn();
+  const queryRaw = jest.fn();
   const prisma = {
     recommendation,
     $transaction: transaction,
@@ -17,9 +19,11 @@ describe('RecommendationsRepository transitions', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    queryRaw.mockResolvedValue([{ id: 'conversation-id', role: 'USER', status: 'active', agentContext: null }]);
+    recommendation.findUnique.mockResolvedValue({ conversationId: 'conversation-id' });
     transaction.mockImplementation(
       async (action: (client: { recommendation: typeof recommendation }) => Promise<unknown>) =>
-        action({ recommendation })
+        action({ recommendation, $queryRaw: queryRaw } as never)
     );
   });
 
@@ -67,7 +71,7 @@ describe('RecommendationsRepository transitions', () => {
     expect(recommendation.findFirst).toHaveBeenCalledWith({
       where: {
         id: 'recommendation-id',
-        conversation: { userId: 'staff-user-id' },
+        conversation: { userId: 'staff-user-id', isDeleted: false },
       },
     });
   });

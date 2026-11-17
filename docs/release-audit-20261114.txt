@@ -1,0 +1,36 @@
+Independent release audit — Catalog Back !100, 14 November 2026
+
+Confirmed findings fixed:
+1. HTTP and incoming WS authentication now use the current database identity and
+   role. Demotion/deletion and cookie expiry cannot retain cached privileges.
+2. Native fallback, hybrid and legacy search documents include the current
+   explicit banking marker, including after an embedding refresh failure.
+3. The repair CLI journals a pending mutation before sending it and retains the
+   uncertain outcome when the accepted command's response is lost.
+4. Agent checkpoints are fenced atomically under the conversation lock against
+   the latest tracked request/attempt and stored revision. Old requests cannot
+   bypass the check with a higher revision or identical-body replay. The API
+   returns stale_agent_context409 without changing saved requirements. Exact
+   current replay, acknowledgement after responded, first empty greeting and
+   eligible legacy conversations remain compatible.
+
+Final parent validation:
+  npm run lint — PASS
+  npm run typecheck — source and tests PASS
+  npm run test:unit — 67 suites / 779 tests PASS
+  BENCHMARK_TEST_DB_PORT=55469 npm run test:e2e — 30 suites / 225 tests PASS
+  npm run build — PASS (DB_URL is required by Prisma generation, no build DB use)
+Maintenance script regressions and independent repository/HTTP cross-review pass.
+The two-session PostgreSQL regressions cover retry, a new user turn, rollback,
+equal-revision conflicts, stale high revisions and greeting initialization.
+
+Apply both normal migrations before new code:
+  20261112150000_add_producer_cancellation
+  20261113090000_add_catalog_banking_classification
+Deploy Back and Factory together; Factory must treat stale409 as fatal and must
+not mirror a rejected checkpoint to Redis or continue external tool actions.
+Banking/metadata CLI backfills are separate data operations; none was applied to
+DEV. Local manual QA services and their databases were left running.
+
+This report does not claim remote CI, external LLM or production load validation.
+The stacked consent PR has its own version contract and legal release conditions.

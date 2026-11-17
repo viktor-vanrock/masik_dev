@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import {
   BadRequestException,
   Injectable,
@@ -18,6 +19,7 @@ import { PrismaService } from '@/prisma/prisma.service';
 import { CreateMetricDefinitionDto } from '../dto/create-metric-definition.dto';
 import { CreateMetricResultDto } from '../dto/create-metric-result.dto';
 import { CreateModelDto } from '../dto/create-model.dto';
+import { DeleteMetricResultsResponseDto } from '../dto/delete-metric-results-response.dto';
 import { UpdateMetricDefinitionDto } from '../dto/update-metric-definition.dto';
 import { MetricsTestReferenceService } from './metrics-test-reference.service';
 import { IMetricsRepository } from './metrics.repository.interface';
@@ -251,11 +253,13 @@ export class MetricsRepository implements IMetricsRepository {
         name: data.name,
         provider: data.provider,
         isOpenSource: data.isOpenSource ?? false,
+        architecture: data.architecture,
       },
       update: {
         name: data.name,
         provider: data.provider,
         isOpenSource: data.isOpenSource ?? false,
+        architecture: data.architecture,
       },
     });
   }
@@ -306,6 +310,7 @@ export class MetricsRepository implements IMetricsRepository {
           obtainedAt: data.obtainedAt ? new Date(data.obtainedAt) : new Date(),
           importSource: data.importSource,
           metadata: (data.metadata ?? {}) as Prisma.InputJsonValue,
+          sourceMode: data.sourceMode ?? 'benchmark',
         },
         include: {
           metric: {
@@ -343,6 +348,56 @@ export class MetricsRepository implements IMetricsRepository {
     });
     if (!catalogEntry) return false;
     return Boolean(await this.testReferences.findActiveTestTarget(testId));
+  }
+
+  async deleteMetricResult(id: string): Promise<DeleteMetricResultsResponseDto> {
+    const result = await this.prisma.metricResult.findUnique({
+      where: { id: id.toLowerCase() },
+      select: { testId: true },
+    });
+    if (!result) throw new NotFoundException(`MetricResult "${id}" was not found`);
+    return this.deleteResults(result.testId, id.toLowerCase());
+  }
+
+  deleteMetricResultsByTestId(testId: string): Promise<DeleteMetricResultsResponseDto> {
+    return this.deleteResults(testId.toLowerCase());
+  }
+
+  private deleteResults(testId: string, resultId?: string): Promise<DeleteMetricResultsResponseDto> {
+    return this.prisma.$transaction(async (tx) => {
+      await this.benchmarkCommands.lockTestWrites(tx, testId);
+      await this.benchmarkCommands.assertNoPendingTestMutation(tx, testId, { includePendingLock: true });
+      const test = await this.testReferences.findActiveTestTarget(testId, tx);
+      if (!test) throw new NotFoundException(`Active benchmark Test "${testId}" was not found`);
+
+      const deleted = await tx.metricResult.deleteMany({
+        where: { testId, ...(resultId ? { id: resultId } : {}) },
+      });
+      if (resultId && !deleted.count) {
+        throw new NotFoundException(`MetricResult "${resultId}" was not found`);
+      }
+      // Count every row, including results hidden from public leaderboards.
+      const remainingResults = await tx.metricResult.count({ where: { testId } });
+      if (remainingResults > 0) {
+        return { deletedCount: deleted.count, remainingResults, unlockOperation: null };
+      }
+      // Also enqueue for an empty Test: this repairs a historical lock or a
+      // rejected cleanup without requiring manual database access.
+      const operationId = await this.benchmarkCommands.testSpecificationUnlocked(
+        tx, test, randomUUID()
+      );
+      return {
+        deletedCount: deleted.count,
+        remainingResults,
+        unlockOperation: {
+          operationId,
+          aggregateId: testId,
+          aggregateType: 'test',
+          status: 'queued',
+          statusUrl: `/api/benchmark-operations/${operationId}`,
+        },
+      };
+    });
   }
 
   async findMetricResultsByTestId(

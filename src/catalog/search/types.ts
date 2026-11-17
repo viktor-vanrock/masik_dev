@@ -37,6 +37,7 @@ export type BenchmarkSearchSource = Readonly<{
   taskType: SearchNamePair | null;
   language: SearchNamePair | null;
   difficulty: SearchNamePair | null;
+  isBanking?: boolean;
   skills: readonly string[];
   abilityTags: readonly string[];
   subGroups: readonly SearchNamePair[];

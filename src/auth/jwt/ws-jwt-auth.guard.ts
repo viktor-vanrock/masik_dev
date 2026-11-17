@@ -11,6 +11,7 @@ import { parse as parseCookie } from 'cookie';
 import { Socket } from 'socket.io';
 import { AUTH_COOKIE_NAME } from '@/auth/cookie/authCookie';
 import { RequestUser } from '@/common/types/request.type';
+import { PrismaService } from '@/prisma/prisma.service';
 import { JwtPayload } from '../types';
 
 /**
@@ -27,18 +28,17 @@ export class WsJwtAuthGuard implements CanActivate {
 
   constructor(
     private readonly jwtService: JwtService,
-    private readonly configService: ConfigService
+    private readonly configService: ConfigService,
+    private readonly prisma: PrismaService
   ) {}
 
-  canActivate(context: ExecutionContext): boolean {
+  async canActivate(context: ExecutionContext): Promise<boolean> {
     const client = context.switchToWs().getClient<Socket>();
 
-    if (client.data?.user) {
-      return true;
-    }
-
-    const user = this.authenticate(client);
+    const user = await this.authenticate(client);
     if (!user) {
+      delete client.data.user;
+      client.disconnect(true);
       throw new WsException('Unauthorized: missing or invalid access token');
     }
 
@@ -47,7 +47,7 @@ export class WsJwtAuthGuard implements CanActivate {
     return true;
   }
 
-  authenticate(client: Socket): Nullable<RequestUser> {
+  async authenticate(client: Socket): Promise<Nullable<RequestUser>> {
     const token = this.extractToken(client);
     if (!token) {
       this.logger.warn(`WS auth failed: missing access token (socket=${client.id})`);
@@ -59,11 +59,9 @@ export class WsJwtAuthGuard implements CanActivate {
         secret: this.configService.getOrThrow<string>('jwtAccessSecret'),
       });
 
-      return {
-        id: payload.sub,
-        username: payload.username,
-        role: payload.role,
-      };
+      return await this.prisma.user.findUnique({
+        where: { id: payload.sub }, select: { id: true, username: true, role: true },
+      }) as RequestUser | null;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       this.logger.warn(`WS auth failed: invalid access token: ${message} (socket=${client.id})`);

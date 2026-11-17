@@ -124,10 +124,11 @@ export class BenchmarkRemoteWriteService {
     dto: CreateBenchmarkTestDto,
     catalogEntry: CatalogEntryCreateContext = {
       status: BenchmarkValidationStatus.validation,
-    }
+    },
+    transaction?: Prisma.TransactionClient
   ): Promise<BenchmarkCommandReceiptDto> {
     const testId = randomUUID();
-    const operationId = await this.prisma.$transaction(async (tx) => {
+    const create = async (tx: Prisma.TransactionClient) => {
       await this.assertActiveSuite(tx, dto.suiteId);
       await this.dictionaryValidator.validate(tx, dto);
       const specification = await this.testSpecification(tx, dto);
@@ -135,6 +136,7 @@ export class BenchmarkRemoteWriteService {
         data: {
           testId,
           status: catalogEntry.status,
+          isBanking: dto.isBanking ?? false,
           authorId: catalogEntry.authorId,
           sourceConversationId: catalogEntry.sourceConversationId,
         },
@@ -150,7 +152,8 @@ export class BenchmarkRemoteWriteService {
         catalogEntry.authorId
       );
       return operationId;
-    });
+    };
+    const operationId = transaction ? await create(transaction) : await this.prisma.$transaction(create);
     return this.receipt(operationId, testId, 'test');
   }
 
@@ -159,11 +162,10 @@ export class BenchmarkRemoteWriteService {
     dto: UpdateBenchmarkTestDto
   ): Promise<BenchmarkCommandReceiptDto> {
     testId = testId.toLowerCase();
-    const current = await this.activeTest(testId);
-
     const operationId = await this.prisma.$transaction(async (tx) => {
       await this.commands.lockTestWrites(tx, testId);
-      await this.assertMutable(tx, current, testId);
+      await this.commands.assertNoPendingTestMutation(tx, testId, { lockChangesOnly: true, includePendingLock: true });
+      const current = await this.activeTest(testId, tx);
       const specification = await this.testSpecification(
         tx,
         dto,
@@ -198,10 +200,11 @@ export class BenchmarkRemoteWriteService {
 
   async deleteTest(testId: string): Promise<BenchmarkCommandReceiptDto> {
     testId = testId.toLowerCase();
-    const current = await this.activeTest(testId);
     const operationId = await this.prisma.$transaction(async (tx) => {
       await this.commands.lockTestWrites(tx, testId);
-      await this.assertMutable(tx, current, testId);
+      await this.commands.assertNoPendingTestMutation(tx, testId, { lockChangesOnly: true, includePendingLock: true });
+      const current = await this.activeTest(testId, tx);
+      await this.assertDeletable(tx, current, testId);
       return this.commands.requestTestDelete(tx, testId, current.aggregateVersion);
     });
     return this.receipt(operationId, testId, 'test');
@@ -256,16 +259,16 @@ export class BenchmarkRemoteWriteService {
     return suite;
   }
 
-  private async activeTest(testId: string) {
-    const test = await this.completeTest(testId);
+  private async activeTest(testId: string, client: Prisma.TransactionClient = this.prisma) {
+    const test = await this.completeTest(testId, client);
     if (test.deletedAt) {
       throw new NotFoundException(`Benchmark with id "${testId}" was not found`);
     }
     return test;
   }
 
-  private async completeTest(testId: string) {
-    const projection = await this.prisma.catalogTestProjection.findUnique({
+  private async completeTest(testId: string, client: Prisma.TransactionClient = this.prisma) {
+    const projection = await client.catalogTestProjection.findUnique({
       where: { testId },
       select: { snapshot: true, aggregateVersion: true, deletedAt: true },
     });
@@ -280,7 +283,7 @@ export class BenchmarkRemoteWriteService {
     };
   }
 
-  private async assertMutable(
+  private async assertDeletable(
     tx: Prisma.TransactionClient,
     test: { specificationLockedAt: string | null },
     testId: string
@@ -290,9 +293,10 @@ export class BenchmarkRemoteWriteService {
       select: { id: true },
     });
     if (test.specificationLockedAt || result) {
-      throw new ConflictException(
-        `A Test with MetricResult records cannot be changed until Test versioning is implemented: "${testId}"`
-      );
+      throw new ConflictException({
+        code: 'TEST_SPECIFICATION_LOCKED',
+        message: `Cannot delete Test with MetricResults: "${testId}". Update its fields without replacing its UUID.`,
+      });
     }
   }
 
@@ -379,6 +383,7 @@ export class BenchmarkRemoteWriteService {
         ...link,
       })),
       sizeInSamples: value(dto.sizeInSamples, current?.sizeInSamples ?? 0),
+      sizeDescription: value(dto.sizeDescription, current?.sizeDescription),
       medianSampleSizeWords: value(
         dto.medianSampleSizeWords,
         current?.medianSampleSizeWords ?? 0
@@ -487,6 +492,7 @@ export class BenchmarkRemoteWriteService {
       description: value.description,
       split: value.split,
       sizeInSamples: value.sizeInSamples ?? 0,
+      sizeDescription: value.sizeDescription,
       medianSampleSizeWords: value.medianSampleSizeWords ?? 0,
       requestLengthDist: { ...(value.requestLengthDist ?? zero) },
       responseLengthDist: { ...(value.responseLengthDist ?? zero) },

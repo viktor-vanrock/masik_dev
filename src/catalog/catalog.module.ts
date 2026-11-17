@@ -22,6 +22,7 @@ import { BenchmarkSearchModule } from './search/benchmark-search.module';
     CatalogBenchmarkEventsConsumer,
   ],
   exports: [
+    CatalogEntryService,
     CatalogService,
     BenchmarkSearchModule,
     CatalogBenchmarkProjectionService,

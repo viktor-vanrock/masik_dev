@@ -406,6 +406,7 @@ export class CatalogBenchmarkProjectionService {
       shortDescription: specification.shortDescription,
       taskDescription: specification.taskDescription,
       sizeInSamples: specification.sizeInSamples,
+      sizeDescription: specification.sizeDescription ?? null,
       macroGroupId: specification.macroGroupId,
       taskTypeId: specification.taskTypeId,
       languageId: specification.languageId,

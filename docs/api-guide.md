@@ -1,6 +1,6 @@
 # API каталога: ориентиры и примеры
 
-Актуальность: 16.09.2026. Все пути ниже начинаются с `/api`. Локальная база адреса: `http://127.0.0.1:3000/api`. Swagger находится по этому же адресу.
+Актуальность: 17.11.2026. Все пути ниже начинаются с `/api`. Локальная база адреса: `http://127.0.0.1:3000/api`. Swagger находится по этому же адресу.
 
 Это руководство объясняет основные маршруты и смысл запросов. Полный набор DTO и конкретный формат карточки смотрите в Swagger и контроллерах: их не следует заменять догадками по названиям таблиц.
 
@@ -16,7 +16,7 @@
 
 Для внутренних маршрутов Bearer JWT вместо cookie не является поддерживаемым способом входа. У внешнего API заголовок Authorization может содержать API-ключ, не пользовательский JWT.
 
-Роли: `USER`, `ADMIN`, `SUPERUSER`. В таблицах ниже «админ» означает ADMIN или SUPERUSER; «SuperUser» — только SUPERUSER.
+Роли: `USER`, `DEMO`, `ADMIN`, `SUPERUSER`. В таблицах ниже «админ» означает ADMIN или SUPERUSER; «SuperUser» — только SUPERUSER. DEMO — обычная непривилегированная роль демонстрационной учётной записи. Назначить её может только SUPERUSER через создание или изменение пользователя; публичная регистрация всегда создаёт USER. После назначения роли нужен повторный вход: JWT хранит роль до истечения сессии.
 
 ## 2. Вход и Origin
 
@@ -72,9 +72,11 @@ GET `/users/profile` возвращает профиль текущего пол
 
 ### Пагинация и фильтры
 
-Для карточек: `page` от 1, `limit` от 1, `search`, `sortDirection=asc|desc`. Общий PaginationDto по умолчанию имеет page=1 и limit=1000; для живых клиентов лучше задавать разумный limit явно.
+Для карточек: целые `page` от 1 и `limit` от 1, `search`, `sortDirection=ASC|DESC`. Общий PaginationDto по умолчанию имеет page=1 и limit=1000; для живых клиентов лучше задавать разумный limit явно.
 
 Сортировка карточек: `createdAt`, `name`, `sizeInSamples`, `difficulty`, `language`.
+
+Группы в `/benchmarks` и `/catalog` сортируются по `name` или `createdAt`. В `/catalog` карточки внутри каждой группы используют выбранную сортировку карточек; при сортировке по размеру, сложности или языку сами группы упорядочены по дате создания.
 
 UUID-фильтры:
 
@@ -84,10 +86,44 @@ UUID-фильтры:
 
 Массивы UUID можно передать повторяющимися параметрами или через запятую. Текстовые skills/abilityTags лучше передавать повторяющимися параметрами. Размеры: `sizeMin`, `sizeMax`, неотрицательные значения.
 
+### Русские и английские названия таксономии
+
+Утверждённые названия из `Переводы таксономии.xlsx` отображаются как `name` (RU) и `nameEn` (EN). UUID справочников остаются прежними. Миграция обновляет только русские названия существующих макрогрупп, подгрупп и таксонов; новые записи и связи с замерами не создаются. Пользовательские значения вне таблицы сохраняются.
+
+Если целевое русское имя уже занято другим UUID, миграция сохраняет обе записи и пропускает только этот перевод. Для подгрупп совпадение учитывается внутри одной макрогруппы. Явное пользовательское `nameEn` также остаётся прежним в ответах API. Проверьте такую пару перед ручной редакцией справочника, например:
+
+```sql
+SELECT source.id AS approved_id, source.name, source.name_en,
+       custom.id AS custom_id, custom.name AS custom_name, custom.name_en AS custom_name_en
+FROM taxonomy_macro_groups source
+JOIN taxonomy_macro_groups custom ON custom.id <> source.id
+  AND lower(custom.name) = lower('Базовые текстовые способности')
+WHERE lower(btrim(source.name_en)) = lower('Text Foundational Capabilities');
+```
+
+Для остальных пар используйте EN/RU из `20261116120000_approved_taxonomy_translations/migration.sql` и нужную таблицу (`taxonomy_ability_taxons` или `taxonomy_sub_groups`; у подгрупп добавьте `custom.macro_group_id = source.macro_group_id`). Не удаляйте и не объединяйте UUID автоматически: если нужен перевод в хранилище, сначала согласуйте и исправьте конфликтующее название через API справочника.
+
+При POST/PATCH `/api/benchmark-tests` вместо UUID можно передать `macroGroup`, `subGroups`, `abilityTaxons` с названиями на любом из двух языков, в том числе смешанными. Например:
+
+```json
+{
+  "macroGroup": "Базовые текстовые способности",
+  "subGroups": ["Knowledge & Comprehension"],
+  "abilityTaxons": ["Ревью кода"],
+  "abilityTags": ["Анализировать юридические положения и обязательства"]
+}
+```
+
+Это фрагмент PATCH; для создания также нужны обязательные поля карточки. Подгруппы разрешаются внутри выбранной макрогруппы; при PATCH без новой макрогруппы используется текущая. `[]` очищает массив, `macroGroup: null` очищает макрогруппу, пропуск поля сохраняет значение. Одновременная передача названия и UUID допускается только при совпадении; неизвестные, неоднозначные или противоречивые значения возвращают 400 до постановки команды в очередь. API сохраняет прежний контракт UUID-полей и ответы 202 с проверкой статуса операции.
+
+Валидные UUID при POST/PATCH приводятся к нижнему регистру; одинаковые UUID в массивах с разным регистром считаются одним значением. Регистр пользовательских `skills`, `abilityTags` и имён Metric сохраняется.
+
+Теги навыков (`abilityTags`) принимают утверждённый русский или английский текст; в команде и ответе используется стабильное английское значение, интерфейс показывает выбранный язык. Фильтры принимают обе формы, включая прежние русские переводы. Внешний поиск сравнивает также `nameEn` справочников. Свободные теги вне утверждённой таблицы не переводятся.
+
 Пример:
 
 ```text
-GET /api/benchmark-tests?page=1&limit=20&search=math&sortColumn=name&sortDirection=asc
+GET /api/benchmark-tests?page=1&limit=20&search=math&sortColumn=name&sortDirection=ASC
 GET /api/benchmark-tests?suiteIds=UUID1&suiteIds=UUID2
 ```
 
@@ -174,7 +210,7 @@ ID в примере условный: замените его активной 
 | Описание | descriptionEn, shortDescription, taskDescription, instructions, instructionsEn |
 | Классификация | macroGroupId, subGroupIds, abilityTaxonIds, taskTypeId, modalityIds, languageId, difficultyId, capabilityIds, domainIds, subdomainIds |
 | Свободные метки | skills, abilityTags |
-| Размеры | sizeInSamples, medianSampleSizeWords, requestLengthDist, responseLengthDist |
+| Размеры | sizeInSamples, sizeDescription, medianSampleSizeWords, requestLengthDist, responseLengthDist |
 | Материалы | codebase, examples, references, links, datasetSubsamples |
 | Проверка | evaluationLogic, humanBaseline, humanBaselineNotes, recommendedMetricsDescription, requiredGigaChatQualityLevel |
 | GigaMetrics | gigaMetricAdapterName, gigaMetricSetUrl, gigaMetricLaunchCommand, gigaMetricsCodebaseUrl |
@@ -182,6 +218,10 @@ ID в примере условный: замените его активной 
 | Происхождение | isGenerated, jiraTicketId |
 
 Распределение длины: `{"min":1,"median":5,"max":10}`, целые неотрицательные числа, min ≤ median ≤ max.
+
+У справочного `examples[]` поле `input` непустое, `output` может быть пустой строкой, если эталонный ответ в источнике отсутствует или неоднозначен. В этом случае сохраните исходный пример дословно и явно поясните отсутствие выделенного ответа в `explanation`. ADMIN/SUPERUSER может заменить или очистить примеры и изменить размер даже после измерений, сохраняя UUID Test и результатов. Полные правила: [metadata-corrections.md](metadata-corrections.md).
+
+`sizeDescription` — текстовый размер до 2000 символов или null, например «Другое: зависит от конфигурации». Он доступен и у Test, и у DatasetSubsample. UI показывает его вместо числа при наличии. `sizeInSamples` остаётся неотрицательным целым для фильтров, сортировки и статистики; у новых карточек с неизвестным числом используется 0. При PATCH отсутствие текста сохраняет его, явный null очищает. Изменение одного пояснения не сбрасывает известное число. Переданный массив частей, как и прежде, заменяет части целиком: для сохранения их пояснений верните их вместе с ID.
 
 Пример части данных:
 
@@ -214,6 +254,14 @@ PATCH каталога **частичный**: `{"description":"Новое оп�
 | GET `/benchmark-tests/management` | Админ, без публичного ограничения published |
 | GET `/benchmark-tests/management/{id}` | Админ |
 | PATCH `/catalog/entries/{testId}/moderation` | Админ; 200 |
+
+Management Test list/detail содержат `specificationLocked: boolean`: сохранённая
+отметка первого результата или любые MetricResult, включая human, скрытые из
+`scores`. Публичные DTO не содержат этого поля. Полное валидное редактирование
+через `PATCH /benchmark-tests/{id}` разрешено и при `true`; отметка защищает
+удаление Test. UUID и существующие результаты сохраняются. Пользовательской
+истории спецификаций пока нет. Примеры частичного обновления и порядок выкладки:
+[редактирование карточек](metadata-corrections.md).
 
 Публикация:
 
@@ -262,6 +310,9 @@ PATCH каталога **частичный**: `{"description":"Новое оп�
 | POST `/metrics/models` | Вошедший пользователь |
 | POST `/metrics/results` | Вошедший пользователь |
 | GET `/metrics/models`, GET `/metrics/tests/{testId}/results` | Публично, результаты только опубликованного активного Test |
+| GET `/metrics/admin/tests/{testId}/results` | Админ; история, включая непубликованные карточки и скрытые результаты |
+| DELETE `/metrics/results/{id}` | Админ; удалить один MetricResult, ответ 200 |
+| DELETE `/metrics/tests/{testId}/results` | Админ; удалить все MetricResult указанного активного Test, ответ 200 |
 
 Metric: name, необязательный displayName, обязательные UUID priorityId/directionId из lookups, необязательные minValue/maxValue/targetValue/metadata. Проверяется minValue ≤ maxValue. Текущий API не превращает targetValue в автоматический порог приёмки результата.
 
@@ -291,7 +342,15 @@ Metric обязана быть назначена Test, Model — существ
 
 API результатов возвращает страницу истории записей; поле scores карточки представляет последние значения по Model–Metric. Непустые runId/subsetId/subsampleId отвергаются.
 
-Первый результат делает Test неизменяемым. Не проверяйте этот сценарий на стартовых карточках, если потом хотите их редактировать.
+Наличие результата не запрещает ADMIN/SUPERUSER редактировать поля Test через
+частичный `PATCH /api/benchmark-tests/{id}`. UUID карточки и MetricResult сохраняются.
+Удаление Test с результатами по-прежнему защищено. Примеры исправления полей:
+[редактирование карточек](metadata-corrections.md).
+Для редактирования не нужно удалять результаты или пересоздавать Test.
+
+Административная история использует `PaginationDto` и ответ `{data, total}`. DELETE доступны только с cookie ADMIN/SUPERUSER и доверенным Origin; внешний API-ключ не заменяет сессию. Оба DELETE возвращают `{deletedCount, remainingResults, unlockOperation}`. Удаление последнего результата атомарно ставит команду разблокировки Test; перед удалением самой карточки дождитесь `unlockOperation.statusUrl` со статусом `applied`. Пока есть незавершённая lock/update/delete/unlock-команда этого Test, DELETE возвращает 409. Очистка по Test допускает ноль строк, чтобы повторить отклонённую разблокировку или снять прежнюю блокировку при уже пустой истории. Удаление отсутствующего отдельного результата возвращает 404.
+
+Полные curl-примеры, проверка UUID, сохранение истории и ограниченное ожидание статуса: [удаление ошибочных результатов](ml-benchmark-upload.md#удаление-ошибочных-результатов). Для поддержки разблокировки сначала выкладывается Benchmark Service, затем Catalog Back.
 
 ## 9. Внешнее API каталога
 
@@ -310,11 +369,140 @@ API результатов возвращает страницу истории 
 
 По умолчанию ключ имеет только benchmark-tests:read. Права записи нужно назначить явно. Эти маршруты не требуют cookie/Origin, но **обязательно требуют действующий API-ключ и scope**. Декоратор Public в коде означает обход пользовательского JWT, не отсутствие защиты.
 
+Scope `metric-results:write` разрешает создание результатов, а не их удаление. Административное удаление MetricResult доступно только через внутренние cookie-маршруты из раздела 8.
+
 Внешний POST search — фильтрация карточек по структурированным полям, не запуск интервьюера. Используйте `fields` и DTO внешнего API; его формат отличается от внутренней формы создания.
 
 ## 10. Диалоги, Socket.IO, аналитика
 
 HTTP GET `/conversations` и `/conversations/{id}` требуют входа и возвращают только диалоги текущего пользователя, включая роли ADMIN и SUPERUSER. Запрос чужого диалога по ID возвращает 404.
+
+Списки `/conversations`, `/conversations/sidebar` и `/conversations/sidebar/archive`
+возвращают `generationStatus` и `productionStatus`: `none`, `queued`, `running`,
+`succeeded`, `failed` или `cancelled`. Это сохранённые состояния заданий,
+включая чаты, которые ещё не открывались в текущем браузере. Producer относится
+только к текущему Inventor заданию; история и внутренний Brief в списки не попадают.
+
+Владелец может остановить конкретное задание:
+
+- `POST /conversations/{id}/generation/{jobId}/cancel` — Inventor;
+- `POST /conversations/{id}/production/{jobId}/cancel` — Producer.
+
+Нужны cookie и допустимый Origin. Ответ — обычный DTO соответствующего этапа.
+Очередь или работающий job переходит в `cancelled`, lease отзывается, поздний
+heartbeat/complete отклоняется. Повтор безопасен; если завершение уже победило
+гонку, готовый результат сохраняется. Старый jobId после перезапуска даёт 409.
+Отменённый Producer не публикует частичную партию как результат и сохраняет
+исходные Inventor примеры. Повторный `POST /conversations/{id}/production` с
+выборкой и количеством запускает новое задание с новым UUID.
+
+Интервьюер использует service-token маршруты
+`POST /internal/v1/benchmark-jobs/session/{id}/{jobId}/cancel` и
+`POST /internal/v1/production-jobs/session/{id}/{jobId}/cancel` с тем же DTO.
+Session ID берётся из доверенной WS-сессии, jobId — из актуального состояния
+задания; модель не выбирает владельца или чужой ID. Backend проверяет текущего
+владельца, принадлежность job, удаление и ограничения DEMO/замороженного чата.
+Воркер останавливается при ближайшем heartbeat, а не продолжает публиковать результат.
+
+Только detail `/conversations/{id}` дополнительно возвращает `specification` —
+частичный объект из собранных агентом сведений. Неизвестные значения отсутствуют;
+при отсутствии контекста возвращается `{}`.
+
+| Поле specification | Источник в сохранённом контексте агента |
+| --- | --- |
+| `goal` | `requirements.goal` |
+| `domain` | `requirements.scope` |
+| `language` | `requirements.language` |
+| `metric` | `requirements.evaluation` |
+| `taskFormat` | `requirements.output_format` |
+| `name` | `benchmark_name` |
+| `scenario: "create"` | Только при `creation_requested: true` |
+
+Строковые значения обрезаются по краям; пустые строки, объекты, массивы и другие
+типы пропускаются. Для имени строки `null`, `none`, `undefined` без учёта регистра
+считаются отсутствующим значением. В сценарии создания (`creation_requested: true`)
+или улучшения отсутствующее имя заменяется на `Новый бенчмарк`; отсутствие имени
+не блокирует подготовку брифа и генерацию. Уникальность имени проверяется при
+финальной публикации Test в исходном наборе. Название чата и Markdown сообщений не используются как
+источник спецификации. Сырой `agentContext`, история модели, вызовы инструментов
+и служебные поля остаются закрыты; в списках диалогов спецификации нет.
+После следующего сохранения агентом detail возвращает актуальный снимок,
+включая исправления и снятие ранее заданных значений. Схема БД не меняется.
+
+Для владельца с актуальной ролью `DEMO` detail дополнительно содержит
+`demoRequest: { status: "ready", revision: "..." }`, когда Interviewer сохранил
+готовый структурированный Brief и все восемь требований для незавершённого живого запроса.
+У завершённых и импортированных чатов поле отсутствует. До готовности, после
+исправления требований и для остальных ролей поле отсутствует. Полный Brief
+остаётся внутри `agentContext.prepared_brief`; публичный API его не возвращает.
+Interviewer получает из защищённого GET `internal/v1/interviewer/conversations/{id}/agent-context`
+`{ context, executionMode: "execute" | "prepare_only" }`. Режим вычисляется по
+текущей роли владельца в БД и не принимается из контекста или JWT. Для DEMO
+Interviewer только сохраняет Brief, без исполняемого задания. Финальное событие
+`result` имеет `status: "brief_ready"`, `isFinal: true` и не содержит job/test ID.
+
+Защищённый `PUT` того же `agent-context` принимает прежнее тело `{ context }`.
+Для отслеживаемого ответа контекст содержит `request_id`, `attempt` и целочисленную
+`revision`. Под блокировкой диалога Backend сверяет их с последним пользовательским
+запросом и сохранённой revision: предыдущая попытка, предыдущий запрос, ответ в
+`failed`, меньшая revision или другая запись с той же revision дают
+`409 stale_agent_context`. Совпадающий снимок текущей попытки можно повторить;
+после `responded` разрешено подтвердить доставку с новой revision. Устаревший
+снимок не меняет БД. Factory должен считать 409 окончательным конфликтом и не
+продолжать вызовы моделей/инструментов или сохранять его через запасной Redis.
+Старые контексты без revision остаются совместимы до начала отслеживаемых
+запросов; они не могут заменить версионированный снимок. Единственное начальное
+исключение — первый пустой greeting без результата/Brief/заданий, когда контекст
+ещё отсутствует: init может прийти до уже поставленного в очередь сообщения.
+
+Backend также запрещает для DEMO создание/повтор Inventor и запуск Producer
+через внутренние и пользовательские API (`403 demo_execution_forbidden`).
+Выдача задания воркеру, heartbeat и сохранение результата проверяют актуальную
+роль, поэтому изменение роли после запуска отзывает возможность продолжать
+работу/публиковать результат. Просмотр ранее готовых результатов разрешён.
+
+`POST /demo/contacts` принимает `{ conversationId, fullName, email, consent: true,
+consentVersion: "aij-benchfactory-personal-data-2026-11-14" }`
+и возвращает `201 { publicNumber }`. Нужны cookie, допустимый Origin, текущая
+роль владельца `DEMO` в БД и принадлежащий ему незавершённый живой запрос с готовым Brief.
+Завершённые/импортированные результаты не принимают новые контакты (409).
+Чужой/отсутствующий чат даёт 404, другая роль — 403,
+неготовый запрос — 409, некорректные контакты/согласие — 400. Отсутствующая или
+устаревшая версия согласия даёт 400 с сообщением «Текст согласия обновился,
+обновите страницу.»; так старая форма не записывает принятие нового текста.
+Совместимый `POST /contact-requests` принимает `{ chatId, fullName, email,
+consent: true, consentVersion: "aij-benchfactory-personal-data-2026-11-14" }`
+и использует те же проверки. Каждая отправка
+создаёт самостоятельное обращение; совпадение email и чата не объединяет людей.
+Оба маршрута требуют заголовок `Idempotency-Key` с UUID v4. Ключ относится к
+одной отправке и уникален в пределах текущей учётной записи, включая её разные
+чаты. Повтор того же ключа и нормализованного тела возвращает прежний
+`publicNumber`; другое тело с тем же ключом даёт 409 без раскрытия данных первой
+заявки. Новый ключ создаёт отдельное обращение даже при том же чате и email.
+Ключ и SHA-256 тела сохраняются в БД; повтор после рестарта и конкурентная
+доставка не создают дублей. Проверки владельца, текущей роли и готовности
+выполняются также для повтора. Отсутствующий/неверный заголовок даёт 400.
+Сохраняются версия согласия и снимок готового Brief с revision. Исторические
+контакты завершённых чатов сохраняются. Контакты и снимки не
+возвращаются в пользовательской истории или detail.
+
+Готовый запрос и завершённый DEMO-чат доступны только для чтения; контакты можно
+отправлять только для незавершённого живого запроса с сохранённым Brief.
+Изменение текста/требований, поиск и выбор рекомендаций, повтор ответа,
+инициализация Interviewer и регенерация запрещены сервером. Заголовок и архив
+не меняются; pin/unpin разрешены. Транзакционная проверка блокирует конкурентные
+изменения. Доставка уже сохранённого финального `brief_ready` и подтверждение
+его outbox разрешены, последующие произвольные кадры агента не сохраняются.
+
+`DELETE /conversations/{id}` скрывает принадлежащий пользователю чат:
+сохраняет `isDeleted: true` и `deletedAt`, возвращает 204. Повтор владельцем
+также даёт 204; неизвестный или чужой ID — 404. Удалённый чат исключается из
+обычного списка, истории, закреплённых, архива и detail (404). Сообщения, Brief,
+контакты и результаты сохраняются в БД. В той же транзакции отзываются lease
+активных Inventor/Producer заданий; воркер больше не может продлить работу или
+сохранить результат. Изменения чата, новые контакты, внутренний контекст и
+поздние результаты поиска для удалённого ID запрещены. Открытие удалённого ID
+не создаёт новый диалог автоматически.
 
 Диалоговые команды отправляются по Socket.IO с path `/api/socket.io`. Это **не обычный REST** и не raw WebSocket: клиент должен поддерживать протокол Socket.IO. Авторизация — cookie и допустимый origin.
 
@@ -339,3 +527,15 @@ HTTP GET `/conversations` и `/conversations/{id}` требуют входа и 
 | Статус processing долго | Outbox, потребители Kafka, failures/DLQ обоих сервисов |
 
 Коллекции находятся в `postman/`. Используйте коллекцию checkpoint вместе с local environment; внешний набор — отдельно с API-ключом. Lifecycle-запросы выполняйте по порядку, имя на новый прогон делайте уникальным. Коллекция для checkpoint — вспомогательная проверка, не полный паспорт всех маршрутов.
+
+
+### Banking classification (editorial Catalog metadata)
+
+Every public/management Test response includes `isBanking: boolean` (existing entries default to false). It is independent of suite membership and taxonomy; no values are inferred from names or domains. `GET /api/benchmark-tests?isBanking=true|false` and `GET /api/catalog?isBanking=true|false` filter before pagination/counting/grouping. Omit the query to include both values. External search supports `filters.isBanking` and returns the same flag.
+
+Admin/SuperUser can `PATCH /api/catalog/entries/{testId}/classification` with exactly `{ "isBanking": true }` (or false), using the usual session cookie and trusted Origin. The response is the updated management Test (200); inactive/missing entries return 404. The flag can change after MetricResults because it belongs to Catalog rather than the owner specification. This endpoint creates no owner command and preserves suite, specification, results, publication status and author. The owner specification also supports full validated edits after MetricResults; the lock still protects Test deletion. Classification updates refresh the semantic search document.
+
+Deployment requires migration `20261113090000_add_catalog_banking_classification`. Apply the flag explicitly using approved Test UUIDs; this migration does not guess membership or move tests between suites.
+
+
+Admin `POST /api/benchmark-tests` also accepts optional `isBanking` as a strict JSON boolean and saves it in CatalogEntry with the create outbox transaction. It is omitted from the owner specification/Kafka payload. Missing on create defaults to false. USER `/catalog/submissions` cannot assign it, and specification `PATCH /benchmark-tests/{id}` rejects it with a pointer to the classification endpoint. The local JSON seed preserves `BenchmarkTest[].isBanking`, handles explicit false, and leaves existing metadata unchanged when the column is missing. See `docs/ml-benchmark-upload.md` for upload and curl examples.

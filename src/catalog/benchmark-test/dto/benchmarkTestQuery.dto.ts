@@ -1,6 +1,6 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
 import { Transform, Type } from 'class-transformer';
-import { IsEnum, IsInt, IsOptional, IsUUID, Min } from 'class-validator';
+import { IsBoolean, IsEnum, IsInt, IsOptional, IsUUID, Min } from 'class-validator';
 import { IsRepeatedStringQuery } from '@/common/decorators/repeatedStringQuery.decorator';
 import { PaginationDto } from '@/common/dtos/paginationDto.dto';
 import { normalizeUuidArray } from '@/common/utils/normalizeUuidArray';
@@ -14,6 +14,12 @@ export enum BenchmarkSortColumn {
 }
 
 export class BenchmarkTestQueryDto extends PaginationDto {
+  @ApiPropertyOptional({ type: Boolean, description: 'Filter the editorial banking classification independently of suite membership.' })
+  @IsOptional()
+  @Transform(({ value }) => 'true' === value ? true : 'false' === value ? false : value)
+  @IsBoolean()
+  isBanking?: boolean;
+
   @IsOptional()
   @IsEnum(BenchmarkSortColumn)
   sortColumn?: BenchmarkSortColumn = BenchmarkSortColumn.CreatedAt;

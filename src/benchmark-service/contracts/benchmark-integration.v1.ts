@@ -12,6 +12,7 @@ export const BENCHMARK_MESSAGE_TYPES = {
   testDeleteRequested: 'benchmark.test.delete.requested.v1',
   testRestoreRequested: 'benchmark.test.restore.requested.v1',
   testSpecificationLockRequested: 'benchmark.test.specification-lock.requested.v1',
+  testSpecificationUnlockRequested: 'benchmark.test.specification-unlock.requested.v1',
   testSnapshot: 'benchmark.test.snapshot.v1',
   testDeleted: 'benchmark.test.deleted.v1',
   commandRejected: 'benchmark.command.rejected.v1',
@@ -70,6 +71,7 @@ export type DatasetSubsampleV1 = Readonly<{
   description?: string;
   split?: string;
   sizeInSamples: number;
+  sizeDescription?: string | null;
   medianSampleSizeWords: number;
   requestLengthDist: BenchmarkLengthDistributionV1;
   responseLengthDist: BenchmarkLengthDistributionV1;
@@ -105,6 +107,7 @@ export type BenchmarkTestSpecificationV1 = Readonly<{
   references: readonly Readonly<{ title: string; url: string }>[];
   links: readonly Readonly<{ type: string; title: string; url: string }>[];
   sizeInSamples: number;
+  sizeDescription?: string | null;
   medianSampleSizeWords: number;
   requestLengthDist: BenchmarkLengthDistributionV1;
   responseLengthDist: BenchmarkLengthDistributionV1;
@@ -231,6 +234,11 @@ export type BenchmarkTestSpecificationLockRequestedV1 = BenchmarkMessageEnvelope
   }
 >;
 
+export type BenchmarkTestSpecificationUnlockRequestedV1 = BenchmarkMessageEnvelopeV1<
+  typeof BENCHMARK_MESSAGE_TYPES.testSpecificationUnlockRequested,
+  { testId: string; sourceEventId: string; reason: 'metric_results_deleted' }
+>;
+
 export type BenchmarkTestSnapshotEventV1 = BenchmarkMessageEnvelopeV1<
   typeof BENCHMARK_MESSAGE_TYPES.testSnapshot,
   { test: BenchmarkTestSnapshotV1 }
@@ -263,6 +271,7 @@ export type BenchmarkIntegrationMessageV1 =
   | BenchmarkTestUpdateRequestedV1
   | BenchmarkTestLifecycleRequestedV1
   | BenchmarkTestSpecificationLockRequestedV1
+  | BenchmarkTestSpecificationUnlockRequestedV1
   | BenchmarkTestSnapshotEventV1
   | BenchmarkTestDeletedEventV1
   | BenchmarkCommandRejectedEventV1;
@@ -310,6 +319,7 @@ const SPECIFICATION_KEYS = new Set<keyof BenchmarkTestSpecificationV1>([
   'references',
   'links',
   'sizeInSamples',
+  'sizeDescription',
   'medianSampleSizeWords',
   'requestLengthDist',
   'responseLengthDist',
@@ -343,6 +353,7 @@ const SUBSAMPLE_KEYS = new Set<keyof DatasetSubsampleV1>([
   'description',
   'split',
   'sizeInSamples',
+  'sizeDescription',
   'medianSampleSizeWords',
   'requestLengthDist',
   'responseLengthDist',
@@ -361,6 +372,7 @@ const COMMAND_MESSAGE_TYPES = new Set<string>([
   BENCHMARK_MESSAGE_TYPES.testDeleteRequested,
   BENCHMARK_MESSAGE_TYPES.testRestoreRequested,
   BENCHMARK_MESSAGE_TYPES.testSpecificationLockRequested,
+  BENCHMARK_MESSAGE_TYPES.testSpecificationUnlockRequested,
 ]);
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -602,11 +614,20 @@ function assertData(
     return;
   }
 
-  if (BENCHMARK_MESSAGE_TYPES.testSpecificationLockRequested === eventType) {
+  if (
+    BENCHMARK_MESSAGE_TYPES.testSpecificationLockRequested === eventType ||
+    BENCHMARK_MESSAGE_TYPES.testSpecificationUnlockRequested === eventType
+  ) {
     requireExactKeys(data, new Set(['testId', 'sourceEventId', 'reason']), 'message.data');
     requireMatchingTestId(data.testId, aggregate.aggregateId, 'message.data.testId');
     requireUuid(data.sourceEventId, 'message.data.sourceEventId');
     requireNonEmptyString(data.reason, 'message.data.reason');
+    if (
+      BENCHMARK_MESSAGE_TYPES.testSpecificationUnlockRequested === eventType &&
+      'metric_results_deleted' !== data.reason
+    ) {
+      fail('message.data.reason must be metric_results_deleted for an unlock command');
+    }
     return;
   }
 
@@ -724,6 +745,10 @@ function assertSpecification(value: unknown, path: string): void {
   }
 
   requireNonNegativeInteger(specification.sizeInSamples, `${path}.sizeInSamples`);
+  if (null !== specification.sizeDescription) {
+    requireOptionalString(specification.sizeDescription, `${path}.sizeDescription`);
+    requireOptionalMaxLength(specification.sizeDescription, 2_000, `${path}.sizeDescription`);
+  }
   requireNonNegativeInteger(specification.medianSampleSizeWords, `${path}.medianSampleSizeWords`);
   requireOptionalFiniteNumber(specification.confidenceScore, `${path}.confidenceScore`);
   requireOptionalFiniteNumber(specification.humanBaseline, `${path}.humanBaseline`);
@@ -769,6 +794,10 @@ function assertSubsamples(value: unknown, path: string): void {
     requireOptionalString(subsample.split, `${itemPath}.split`);
     requireOptionalMaxLength(subsample.split, 120, `${itemPath}.split`);
     requireNonNegativeInteger(subsample.sizeInSamples, `${itemPath}.sizeInSamples`);
+    if (null !== subsample.sizeDescription) {
+      requireOptionalString(subsample.sizeDescription, `${itemPath}.sizeDescription`);
+      requireOptionalMaxLength(subsample.sizeDescription, 2_000, `${itemPath}.sizeDescription`);
+    }
     requireNonNegativeInteger(subsample.medianSampleSizeWords, `${itemPath}.medianSampleSizeWords`);
     assertDistribution(subsample.requestLengthDist, `${itemPath}.requestLengthDist`);
     assertDistribution(subsample.responseLengthDist, `${itemPath}.responseLengthDist`);

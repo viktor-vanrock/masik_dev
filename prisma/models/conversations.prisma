@@ -30,7 +30,13 @@ model Conversation {
   userId String              @map("user_id") @db.VarChar(160)
   status ConversationStatus  @default(active)
   intent ConversationIntent?
+  title String? @db.VarChar(255)
+  isArchived Boolean @default(false) @map("is_archived")
+  isDeleted Boolean @default(false) @map("is_deleted")
+  deletedAt DateTime? @map("deleted_at") @db.Timestamptz(6)
+  pinnedDate DateTime? @map("pinned_date") @db.Timestamptz(6)
   agentContext Json? @map("agent_context") @db.JsonB
+  improvementSource Json? @map("improvement_source") @db.JsonB
 
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
@@ -40,8 +46,13 @@ model Conversation {
   recommendationRequests RecommendationRequest[]
   hypothesisGenerations  HypothesisGeneration[]
   catalogSubmission      CatalogEntry?           @relation("CatalogEntrySourceConversation")
+  contactRequests         ContactRequest[]
+  demoImport              DemoConversationImport?
 
   @@index([userId])
+  @@index([userId, isArchived])
+  @@index([userId, isArchived, pinnedDate(sort: Desc)])
+  @@index([userId, isArchived, updatedAt(sort: Desc)])
   @@map("conversations")
 }
 

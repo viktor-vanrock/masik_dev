@@ -10,6 +10,7 @@ import {
   BenchmarkTestCreateRequestedV1,
   BenchmarkTestLifecycleRequestedV1,
   BenchmarkTestSpecificationLockRequestedV1,
+  BenchmarkTestSpecificationUnlockRequestedV1,
   BenchmarkTestSpecificationV1,
   BenchmarkTestUpdateRequestedV1,
   parseBenchmarkIntegrationMessageV1,
@@ -52,7 +53,8 @@ export class BenchmarkCommandOutboxService {
 
   async assertNoPendingTestMutation(
     tx: Prisma.TransactionClient,
-    testId: string
+    testId: string,
+    options: { lockChangesOnly?: boolean; includePendingLock?: boolean } = {}
   ): Promise<void> {
     const pending = await tx.$queryRaw<Array<{ id: string }>>`
       SELECT command.id
@@ -60,8 +62,11 @@ export class BenchmarkCommandOutboxService {
       WHERE command.topic = ${KAFKA_TOPICS.benchmarkCommands}
         AND command.aggregate_id = ${testId.toLowerCase()}
         AND command.event_type IN (
-          ${BENCHMARK_MESSAGE_TYPES.testUpdateRequested},
-          ${BENCHMARK_MESSAGE_TYPES.testDeleteRequested}
+          ${options.includePendingLock ? BENCHMARK_MESSAGE_TYPES.testSpecificationLockRequested : null},
+          ${BENCHMARK_MESSAGE_TYPES.testSpecificationUnlockRequested},
+          ${options.lockChangesOnly ? null : BENCHMARK_MESSAGE_TYPES.testRestoreRequested},
+          ${options.lockChangesOnly ? null : BENCHMARK_MESSAGE_TYPES.testUpdateRequested},
+          ${options.lockChangesOnly ? null : BENCHMARK_MESSAGE_TYPES.testDeleteRequested}
         )
         AND NOT EXISTS (
           SELECT 1 FROM benchmark_command_outcomes outcome
@@ -235,6 +240,23 @@ export class BenchmarkCommandOutboxService {
     } satisfies BenchmarkTestSpecificationLockRequestedV1, sourceEventId).then(
       () => undefined
     );
+  }
+
+  testSpecificationUnlocked(
+    tx: Prisma.TransactionClient,
+    test: { id: string; aggregateVersion: number },
+    sourceEventId: string
+  ): Promise<string> {
+    return this.enqueue(tx, {
+      ...this.envelope(
+        randomUUID(),
+        BENCHMARK_MESSAGE_TYPES.testSpecificationUnlockRequested,
+        'test',
+        test.id,
+        test.aggregateVersion
+      ),
+      data: { testId: test.id, sourceEventId, reason: 'metric_results_deleted' },
+    } satisfies BenchmarkTestSpecificationUnlockRequestedV1, sourceEventId);
   }
 
   private requestSuiteLifecycle(

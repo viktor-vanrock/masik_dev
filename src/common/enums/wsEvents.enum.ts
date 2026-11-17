@@ -3,7 +3,10 @@ export enum WsEvent {
   StartChat = 'start_chat',
   ChatStarted = 'chat_started',
   SendMessage = 'send_message',
+  RetryResponse = 'retry_response',
   AgentMessage = 'agent_message',
+  AgentProgress = 'agent_progress',
+  ResponseState = 'response_state',
 
   // поиск рекомендаций
   RequestRecommendations = 'request_recommendations',

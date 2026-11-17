@@ -297,6 +297,19 @@ export class MetricsService implements OnModuleInit {
     };
   }
 
+  async findMetricResultsForAdmin(testId: string, query: PaginationDto) {
+    const response = await this.metricsRepository.findMetricResultsByTestId(testId, query);
+    return { ...response, data: response.data.map(presentMetricResult) };
+  }
+
+  deleteMetricResult(id: string) {
+    return this.metricsRepository.deleteMetricResult(id);
+  }
+
+  deleteMetricResultsByTestId(testId: string) {
+    return this.metricsRepository.deleteMetricResultsByTestId(testId);
+  }
+
   // ------------------------------------------------------------------
   // private helpers
   // ------------------------------------------------------------------

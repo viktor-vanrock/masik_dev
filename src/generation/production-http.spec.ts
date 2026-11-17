@@ -8,6 +8,7 @@ import request from 'supertest';
 import { JwtAuthGuard } from '@/auth/jwt/jwt-auth.guard';
 import { JwtStrategy } from '@/auth/jwt/jwt.strategy';
 import { OriginCsrfGuard } from '@/common/guards/origin-csrf.guard';
+import { PrismaService } from '@/prisma/prisma.service';
 import { InterviewerServiceTokenGuard } from './interviewer-service-token.guard';
 import { ProductionJobsController } from './production-jobs.controller';
 import { ProductionJobsService } from './production-jobs.service';
@@ -20,6 +21,8 @@ describe('Production HTTP authorization', () => {
     generatedCount: 0, examples: [], error: null, selectedIndices: [] };
   const service = { getForOwner: jest.fn().mockResolvedValue(view),
     startForOwner: jest.fn().mockResolvedValue(view),
+    cancelForOwner: jest.fn().mockResolvedValue({ ...view, jobId: id, status: 'cancelled' }),
+    cancelForSession: jest.fn().mockResolvedValue({ jobId: id, status: 'cancelled' }),
     claim: jest.fn().mockResolvedValue({ job: null }),
     heartbeat: jest.fn().mockResolvedValue({ status: 'accepted' }),
     complete: jest.fn().mockResolvedValue({ status: 'succeeded' }) };
@@ -35,6 +38,7 @@ describe('Production HTTP authorization', () => {
       imports: [PassportModule],
       controllers: [ProductionController, ProductionJobsController],
       providers: [JwtStrategy, InterviewerServiceTokenGuard,
+        { provide: PrismaService, useValue: { user: { findUnique: async () => ({ id: 'owner', username: 'owner', role: 'USER' }) } } },
         { provide: ConfigService, useValue: { get: (key: string) => config[key],
           getOrThrow: (key: string) => config[key] } },
         { provide: ProductionJobsService, useValue: service },
@@ -71,5 +75,25 @@ describe('Production HTTP authorization', () => {
     await request(app.getHttpServer()).post(`/api/internal/v1/production-jobs/${id}/heartbeat`)
       .set('Authorization', 'Bearer factory-token').send(body).expect(200);
     expect(service.heartbeat).toHaveBeenCalledWith(id, body);
+  });
+
+  it('protects cancellation with owner login, browser CSRF and valid IDs', async () => {
+    const route = `/api/conversations/${id}/production/${id}/cancel`;
+    await request(app.getHttpServer()).post(route).set('Origin', 'http://localhost:5173').expect(401);
+    await request(app.getHttpServer()).post(route).set('Cookie', cookie).expect(403);
+    await request(app.getHttpServer()).post(`/api/conversations/${id}/production/invalid/cancel`)
+      .set('Cookie', cookie).set('Origin', 'http://localhost:5173').expect(400);
+    await request(app.getHttpServer()).post(route)
+      .set('Cookie', cookie).set('Origin', 'http://localhost:5173').expect(200);
+    expect(service.cancelForOwner).toHaveBeenCalledWith(id, 'owner', id);
+  });
+
+  it('allows only the service token to cancel a job in its trusted conversation', async () => {
+    const route = `/api/internal/v1/production-jobs/session/${id}/${id}/cancel`;
+    await request(app.getHttpServer()).post(route).expect(401);
+    await request(app.getHttpServer()).post(route).set('Authorization', 'Bearer wrong').expect(401);
+    await request(app.getHttpServer()).post(route).set('Authorization', 'Bearer factory-token').expect(200);
+    expect(service.cancelForSession).toHaveBeenCalledTimes(1);
+    expect(service.cancelForSession).toHaveBeenCalledWith(id, id);
   });
 });

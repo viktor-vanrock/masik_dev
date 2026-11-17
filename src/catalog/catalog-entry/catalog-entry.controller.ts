@@ -12,6 +12,7 @@ import {
   Res,
 } from '@nestjs/common';
 import {
+  ApiBody,
   ApiCookieAuth,
   ApiAcceptedResponse,
   ApiCreatedResponse,
@@ -29,10 +30,12 @@ import {
 import { CurrentUser } from '@/common/decorators/currentUser.decorator';
 import { Roles } from '@/common/decorators/role.decorator';
 import { Role } from '@/common/enums/role.enum';
+import { BENCHMARK_TEST_CREATE_EXAMPLE } from '../benchmark-test/dto/create-benchmark-test.example';
 import { CatalogEntryService } from './catalog-entry.service';
 import { CatalogSubmissionQueryDto } from './dto/catalog-submission-query.dto';
 import { ModerateCatalogEntryDto } from './dto/moderate-catalog-entry.dto';
 import { SubmitCatalogEntryDto } from './dto/submit-catalog-entry.dto';
+import { UpdateCatalogClassificationDto } from './dto/update-catalog-classification.dto';
 import type { RequestUser } from '@/common/types/request.type';
 import type { Response } from 'express';
 
@@ -44,6 +47,7 @@ export class CatalogEntryController {
 
   @Post('submissions')
   @ApiOperation({ summary: 'Submit a Test to the benchmark catalog' })
+  @ApiBody({ type: SubmitCatalogEntryDto, examples: { support: { summary: 'Prepared Test; replace suiteId, metrics and optional taxonomy UUIDs', value: BENCHMARK_TEST_CREATE_EXAMPLE } } })
   @ApiCreatedResponse({ description: 'Catalog submission created in validation state' })
   @ApiAcceptedResponse({
     description: 'Test submission command queued in remote write mode',
@@ -101,6 +105,19 @@ export class CatalogEntryController {
       response.status(HttpStatus.ACCEPTED);
     }
     return result;
+  }
+
+  @Roles(Role.Admin, Role.SuperUser)
+  @Patch('entries/:testId/classification')
+  @ApiOperation({ summary: 'Update editorial catalog classification without changing the Test specification' })
+  @ApiOkResponse({ description: 'Classification saved, including for Tests with locked specifications' })
+  @ApiForbiddenResponse({ description: 'Admin or SuperUser role required' })
+  @ApiNotFoundResponse({ description: 'Active catalog entry not found' })
+  async updateClassification(
+    @Param('testId', new ParseUUIDPipe()) testId: string,
+    @Body() body: UpdateCatalogClassificationDto
+  ) {
+    return this.catalogEntryService.updateClassification(testId, body);
   }
 
   @Roles(Role.Admin, Role.SuperUser)

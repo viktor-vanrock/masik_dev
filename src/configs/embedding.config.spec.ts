@@ -11,6 +11,11 @@ describe('released GigaChat search configuration', () => {
     expect(embeddingConfig()).toEqual(expect.objectContaining(GIGACHAT_SEARCH_CONFIG));
   });
 
+  it('isolates whole-input vectors from the previous pooled index', () => {
+    expect(embeddingConfig().specId)
+      .toBe('gigachat:Embeddings-2:benchmark-test-document-v1:dim-1024:l2:whole-input-v1');
+  });
+
   it('ignores stale Qwen endpoints, credentials, model and vector overrides', () => {
     Object.assign(process.env, {
       EMBEDDING_PROVIDER: 'openai-compatible', EMBEDDING_URL: 'http://unavailable.example:8004/v1/embeddings',

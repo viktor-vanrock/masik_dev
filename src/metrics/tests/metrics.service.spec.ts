@@ -30,6 +30,8 @@ describe('MetricsService', () => {
     findAllModels: jest.fn(),
     findModelById: jest.fn(),
     createMetricResult: jest.fn(),
+    deleteMetricResult: jest.fn(),
+    deleteMetricResultsByTestId: jest.fn(),
     isPublishedTest: jest.fn(),
     findMetricResultsByTestId: jest.fn(),
   };

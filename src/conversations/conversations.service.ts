@@ -1,12 +1,16 @@
+import { randomUUID } from 'node:crypto';
 import {
   BadRequestException,
+  ForbiddenException,
   Inject,
   Injectable,
   Logger,
   NotFoundException,
   OnModuleDestroy,
   PayloadTooLargeException,
+  Optional,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { PaginationDto } from '@/common/dtos/paginationDto.dto';
 import { AgentMessageType } from '@/common/enums/agentMessageType.enum';
 import { InfiniteDataResponseType } from '@/common/types/infiniteDataResponse.type';
@@ -29,7 +33,13 @@ import {
 import { RecommendationRequestsService } from '@/recommendations/recommendation-requests.service';
 import { RecommendationsService } from '@/recommendations/recommendations.service';
 import { IAgentService } from './agent/agent.service.interface';
-import { IConversationsRepository } from './repository/conversations.repository.interface';
+import { isImportedDemoContext } from './conversation-access';
+import { ConversationImprovementService } from './conversation-improvement.service';
+import { DemoRequest, presentDemoRequest } from './demo-request';
+import { improvementSource, presentSourceTest } from './improvement-source';
+import { AgentMockService } from './mock/agent.mock.service';
+import { CreateMessageInput, IConversationsRepository } from './repository/conversations.repository.interface';
+import { ConversationResponseState, latestResponseState, messageResponseState } from './response-state';
 import {
   AgentInitPayload,
   AgentMessageHandler,
@@ -45,6 +55,8 @@ import {
   StartBenchmarkCreationParams,
   StartChatParams,
   UserMessageContent,
+  ResponseStateHandler,
+  RetryResponseParams,
 } from './types';
 
 export type { AgentMessageHandler } from './types';
@@ -59,8 +71,10 @@ export type { AgentMessageHandler } from './types';
 export class ConversationsService implements OnModuleDestroy {
   private readonly logger = new Logger(ConversationsService.name);
 
-  /** активные сессии агента: conversationId -> IAgentService */
-  private readonly activeSessions = new Map<string, IAgentService>();
+  /** Local session identity prevents queued output from closing a replacement transport. */
+  private readonly activeSessions = new Map<string, symbol>();
+  private readonly responseStateHandlers = new Map<string, ResponseStateHandler>();
+  private readonly ownershipOperations = new Map<string, Set<symbol>>();
   /**
    * Один Interviewer может прислать кадры подряд быстрее, чем PostgreSQL
    * сохранит предыдущий. Цепочка сохраняет порядок внутри conversation.
@@ -79,7 +93,9 @@ export class ConversationsService implements OnModuleDestroy {
     private readonly agent: IAgentService,
     private readonly recommendationRequestsService: RecommendationRequestsService,
     private readonly hypothesesService: HypothesesService,
-    private readonly recommendationsService: RecommendationsService
+    private readonly recommendationsService: RecommendationsService,
+    @Optional() private readonly improvements?: ConversationImprovementService,
+    private readonly config: ConfigService = new ConfigService()
   ) {}
 
   async requestRecommendations(
@@ -92,6 +108,8 @@ export class ConversationsService implements OnModuleDestroy {
         `Conversation "${params.conversationId}" was not found`
       );
     }
+
+    if (await this.repository.isFrozen(params.conversationId, params.userId)) throw new ForbiddenException('Completed conversations are read-only');
 
     if (ConversationStatus.active !== conversation.status) {
       throw new BadRequestException(
@@ -146,19 +164,36 @@ export class ConversationsService implements OnModuleDestroy {
     return this.repository.findAll(queryParams, user.id);
   }
 
+  async findSidebar(page: number, user: RequestUser) {
+    return this.repository.findSidebar(page, user.id);
+  }
+
+  async findArchived(page: number, user: RequestUser) {
+    return this.repository.findArchived(page, user.id);
+  }
+
   async findByIdWithMessages(
     id: string,
     user: RequestUser
-  ): Promise<ConversationWithMessages> {
+  ): Promise<ConversationWithMessages & {
+    responseState: ConversationResponseState | null; demoRequest?: DemoRequest; resultTestId?: string;
+  }> {
     const conversation = await this.repository.findByIdWithMessages(id, user.id);
     if (!conversation) {
       throw new NotFoundException(`Conversation "${id}" was not found`);
     }
+    const prepared = 'completed' !== conversation.status && !isImportedDemoContext(conversation.agentContext)
+      ? presentDemoRequest(conversation.agentContext) : null;
+    const demoRequest = prepared && 'prepare_only' === (await this.repository.getAgentContext(id))?.executionMode
+      ? prepared : null;
     return {
       ...conversation,
+      ...(demoRequest ? { demoRequest } : {}),
+      ...(conversation.catalogSubmission ? { resultTestId: conversation.catalogSubmission.testId } : {}),
+      responseState: latestResponseState(conversation.messages),
       messages: conversation.messages.map((message) => ({
         ...message,
-        options: presentTestTargetObject(message.options),
+        options: messageResponseState(message) ? null : presentTestTargetObject(message.options),
       })),
       recommendationRequests: conversation.recommendationRequests.map(
         (request) => ({
@@ -179,10 +214,62 @@ export class ConversationsService implements OnModuleDestroy {
     return conversation;
   }
 
+  async currentOwnerId(id: string): Promise<string | null> {
+    return (await this.repository.findByIdUnsafe(id))?.userId ?? null;
+  }
+
+  async deleteConversation(id: string, user: RequestUser): Promise<void> {
+    await this.repository.softDelete(id, user.id);
+    this.closeSession(id);
+  }
+
+  async updateConversation(
+    id: string,
+    user: RequestUser,
+    data: { title?: string; isArchived?: boolean; isPinned?: boolean }
+  ) {
+    const conversation = await this.repository.findByIdUnsafe(id);
+    if (!conversation) {
+      throw new NotFoundException(`Conversation "${id}" was not found`);
+    }
+    if (conversation.userId !== user.id) {
+      throw new ForbiddenException(`Access denied to conversation "${id}"`);
+    }
+
+    const updateData: { title?: string; isArchived?: boolean; pinnedDate?: Date | null } = {};
+    if (data.title !== undefined) updateData.title = data.title;
+    if (data.isArchived !== undefined) updateData.isArchived = data.isArchived;
+    if (true === data.isPinned && !conversation.pinnedDate) updateData.pinnedDate = new Date();
+    if (false === data.isPinned && conversation.pinnedDate) updateData.pinnedDate = null;
+
+    if (0 === Object.keys(updateData).length) {
+      const { agentContext, improvementSource, ...rest } = conversation;
+      void agentContext;
+      return { ...rest, ...(presentSourceTest(improvementSource) ? { sourceTest: presentSourceTest(improvementSource) } : {}) };
+    }
+
+    try {
+      const updated = await this.repository.update(id, user.id, updateData);
+      const { agentContext, improvementSource, ...rest } = updated;
+      void agentContext;
+      return { ...rest, ...(presentSourceTest(improvementSource) ? { sourceTest: presentSourceTest(improvementSource) } : {}) };
+    } catch (error) {
+      if (
+        error instanceof Prisma.PrismaClientKnownRequestError &&
+        'P2025' === error.code
+      ) {
+        throw new NotFoundException(`Conversation "${id}" was not found`);
+      }
+      throw error;
+    }
+  }
+
   async getAgentContext(id: string) {
     const conversation = await this.repository.getAgentContext(id);
     if (!conversation) throw new NotFoundException(`Conversation "${id}" was not found`);
-    return { context: conversation.agentContext ?? null };
+    const source = improvementSource(conversation.improvementSource);
+    return { context: conversation.agentContext ?? null, executionMode: conversation.executionMode,
+      ...(source ? { workflow: { mode: 'modify' as const, source } } : {}) };
   }
 
   async updateAgentContext(id: string, context: Prisma.InputJsonObject) {
@@ -198,45 +285,71 @@ export class ConversationsService implements OnModuleDestroy {
    * Interviewer ведёт разговор с первого сообщения, включая поиск и создание.
    */
   async startChat(params: StartChatParams): Promise<string> {
-    let conversation: Conversation | null = null;
+    const operation = params.conversationId ? this.beginOwnershipOperation(params.conversationId) : null;
+    try {
+      let conversation: Conversation | null = null;
 
-    if (params.conversationId) {
-      conversation = await this.repository.findById(params.conversationId, params.userId);
-      if (!conversation) {
-        throw new NotFoundException(
-          `Conversation "${params.conversationId}" was not found`
-        );
+      if ((params.sourceTestId && params.conversationId) || Boolean(params.sourceTestId) !== Boolean(params.requestId)) {
+        throw new BadRequestException('New improvement requires sourceTestId and requestId; resume uses conversationId only');
       }
-      if (conversation.userId !== params.userId) {
-        throw new NotFoundException(
-          `Conversation "${params.conversationId}" was not found`
-        );
+
+      if (params.sourceTestId) {
+        if (!this.improvements) throw new BadRequestException('Improvement workflow is unavailable');
+        conversation = await this.improvements.create(params.userId, params.sourceTestId, params.requestId!);
+      } else if (params.conversationId) {
+        conversation = await this.repository.findById(params.conversationId, params.userId);
+        if (!conversation) {
+          throw new NotFoundException(
+            `Conversation "${params.conversationId}" was not found`
+          );
+        }
+        if (conversation.userId !== params.userId) {
+          throw new NotFoundException(
+            `Conversation "${params.conversationId}" was not found`
+          );
+        }
+      } else {
+        conversation = await this.repository.createConversation(params.userId);
       }
-    } else {
-      conversation = await this.repository.createConversation(params.userId);
-    }
 
-    const conversationId = conversation.id;
+      const conversationId = conversation.id;
 
-    if (conversation.status === ConversationStatus.abandoned) {
+      if (await this.repository.isFrozen(conversationId, params.userId)) {
+        this.closeSession(conversationId);
+        return conversationId;
+      }
+
+      if (conversation.status === ConversationStatus.abandoned) {
+        return conversationId;
+      }
+
+      const wasActive = this.activeSessions.has(conversationId);
+      const detail = wasActive ? null : await this.repository.findByIdWithMessages(conversationId, params.userId);
+      if (!wasActive && !detail) throw new NotFoundException('Conversation was not found');
+      if ('failed' === latestResponseState(detail?.messages ?? [])?.status) return conversationId;
+      operation?.assertCurrent();
+      if (wasActive) {
+        this.openSession(conversationId, params.onAgent, params.onHypotheses);
+        if (params.onResponseState) this.responseStateHandlers.set(conversationId, params.onResponseState);
+        return conversationId;
+      }
+
+      const history = await this.buildHistory(conversationId, params.userId, detail);
+      operation?.assertCurrent();
+      this.openSession(conversationId, params.onAgent, params.onHypotheses);
+      if (params.onResponseState) this.responseStateHandlers.set(conversationId, params.onResponseState);
+      const initPayload: AgentInitPayload = {
+        type: 'init',
+        conversationId,
+        intent: conversation.intent,
+        history,
+        resume: false,
+      };
+
+      this.agent.send(conversationId, initPayload);
+
       return conversationId;
-    }
-
-    const wasActive = this.activeSessions.has(conversationId);
-    this.openSession(conversationId, params.onAgent, params.onHypotheses);
-    if (wasActive) return conversationId;
-
-    const history = await this.buildHistory(conversationId, params.userId);
-    const initPayload: AgentInitPayload = {
-      type: 'init',
-      conversationId,
-      intent: conversation.intent,
-      history,
-    };
-
-    this.agent.send(conversationId, initPayload);
-
-    return conversationId;
+    } finally { operation?.release(); }
   }
 
   /**
@@ -251,6 +364,7 @@ export class ConversationsService implements OnModuleDestroy {
         `Conversation "${params.conversationId}" was not found`
       );
     }
+    if (await this.repository.isFrozen(params.conversationId, params.userId)) throw new ForbiddenException('Completed conversations are read-only');
 
     if (conversation.status === ConversationStatus.abandoned) {
       throw new BadRequestException(
@@ -260,18 +374,6 @@ export class ConversationsService implements OnModuleDestroy {
 
     if (conversation.status === ConversationStatus.awaiting_choice) {
       await this.repository.updateStatus(params.conversationId, ConversationStatus.active);
-    }
-
-    if (!this.activeSessions.has(params.conversationId)) {
-      this.openSession(params.conversationId, params.onAgent, params.onHypotheses);
-
-      const history = await this.buildHistory(params.conversationId, params.userId);
-      this.agent.send(params.conversationId, {
-        type: 'init',
-        conversationId: params.conversationId,
-        intent: conversation.intent,
-        history,
-      });
     }
 
     let content: UserMessageContent;
@@ -318,7 +420,8 @@ export class ConversationsService implements OnModuleDestroy {
       }
     }
 
-    await this.repository.createMessage({
+    const accepted = await this.repository.createUserResponse({
+      id: params.requestId ?? randomUUID(), userId: params.userId,
       conversationId: params.conversationId,
       role: MessageRole.user,
       kind: persistedKind,
@@ -326,14 +429,72 @@ export class ConversationsService implements OnModuleDestroy {
       optionId: persistedOptionId,
       options: null,
     });
+    (params.onResponseState ?? this.responseStateHandlers.get(params.conversationId))?.({
+      conversationId: params.conversationId, responseState: accepted.responseState,
+    });
+    if (!accepted.created) return;
+
+    if (params.onResponseState) this.responseStateHandlers.set(params.conversationId, params.onResponseState);
+    try {
+      if (!this.activeSessions.has(params.conversationId)) {
+        this.openSession(params.conversationId, params.onAgent, params.onHypotheses);
+        const history = await this.buildHistory(params.conversationId, params.userId);
+        this.agent.send(params.conversationId, {
+          type: 'init', conversationId: params.conversationId, intent: conversation.intent,
+          history: history.filter((entry) => entry.id !== accepted.message.id), resume: false,
+        });
+      }
+    } catch (error) {
+      await this.failUndispatchedResponse(params.conversationId, accepted.responseState, error);
+      return;
+    }
 
     this.agent.send(params.conversationId, {
       type: 'message',
       content,
+      requestId: accepted.message.id,
+      attempt: accepted.responseState.attempt,
     });
     if (params.kind === MessageKind.recommendation_rejected) {
       await this.repository.updateIntent(params.conversationId, ConversationIntent.create_new);
     }
+  }
+
+  async retryResponse(params: RetryResponseParams): Promise<void> {
+    const accepted = await this.repository.retryResponse(
+      params.conversationId, params.userId, params.userMessageId, params.expectedAttempt
+    );
+    (params.onResponseState ?? this.responseStateHandlers.get(params.conversationId))?.({
+      conversationId: params.conversationId, responseState: accepted.responseState,
+    });
+    if (!accepted.started) return;
+
+    this.closeSession(params.conversationId);
+    if (params.onResponseState) this.responseStateHandlers.set(params.conversationId, params.onResponseState);
+    let init: AgentInitPayload;
+    try {
+      const detail = await this.repository.findByIdWithMessages(params.conversationId, params.userId);
+      if (!detail) throw new NotFoundException('Conversation was not found');
+      const history = await this.buildHistory(params.conversationId, params.userId, detail);
+      this.openSession(params.conversationId, params.onAgent, params.onHypotheses);
+      init = { type: 'init', conversationId: params.conversationId, intent: detail.intent, history,
+        resume: true, requestId: params.userMessageId, attempt: accepted.responseState.attempt };
+    } catch (error) {
+      await this.failUndispatchedResponse(params.conversationId, accepted.responseState, error);
+      return;
+    }
+    // Once dispatch starts, a transport failure is ambiguous; keep pending until a correlated result.
+    this.agent.send(params.conversationId, init);
+  }
+
+  private async failUndispatchedResponse(conversationId: string, state: ConversationResponseState, error: unknown): Promise<void> {
+    this.logger.warn(`Response was not dispatched for conversationId="${conversationId}": ${String(error)}`);
+    const handler = this.responseStateHandlers.get(conversationId);
+    const responseState = await this.repository.completeResponse(conversationId, state.requestId, state.attempt, 'failed', {
+      code: 'AGENT_RESPONSE_FAILED', message: 'Не удалось получить ответ. Повторите попытку.', retryable: true,
+    });
+    if (responseState) handler?.({ conversationId, responseState });
+    this.closeSession(conversationId);
   }
 
   /**
@@ -347,35 +508,33 @@ export class ConversationsService implements OnModuleDestroy {
       'userId' | 'conversationId' | 'onAgent' | 'onHypotheses'
     >
   ): Promise<void> {
-    const conversation = await this.repository.findById(params.conversationId, params.userId);
-    if (!conversation || conversation.userId !== params.userId) {
-      throw new NotFoundException(
-        `Conversation "${params.conversationId}" was not found`
+    const operation = this.beginOwnershipOperation(params.conversationId);
+    try {
+      const conversation = await this.repository.findById(params.conversationId, params.userId);
+      if (!conversation || conversation.userId !== params.userId) {
+        throw new NotFoundException(
+          `Conversation "${params.conversationId}" was not found`
+        );
+      }
+      if (await this.repository.isFrozen(params.conversationId, params.userId)) throw new ForbiddenException('Completed conversations are read-only');
+
+      const history = await this.buildHistory(params.conversationId, params.userId);
+      operation.assertCurrent();
+      this.openSession(params.conversationId, params.onAgent, params.onHypotheses);
+
+      const initPayload: AgentInitPayload = {
+        type: 'init',
+        conversationId: params.conversationId,
+        intent: conversation.intent,
+        history,
+      };
+
+      this.logger.log(
+        `Regenerating hypotheses: conversationId="${params.conversationId}", historySize=${history.length}`
       );
-    }
 
-    // если сессии нет (рестарт сервера / новый сокет) — поднимаем её
-    if (!this.activeSessions.has(params.conversationId)) {
-      this.openSession(params.conversationId, params.onAgent, params.onHypotheses);
-    } else {
-      // пере-подписываем актуальный сокет на ту же сессию
-      this.openSession(params.conversationId, params.onAgent, params.onHypotheses);
-    }
-
-    const history = await this.buildHistory(params.conversationId, params.userId);
-
-    const initPayload: AgentInitPayload = {
-      type: 'init',
-      conversationId: params.conversationId,
-      intent: conversation.intent,
-      history,
-    };
-
-    this.logger.log(
-      `Regenerating hypotheses: conversationId="${params.conversationId}", historySize=${history.length}`
-    );
-
-    this.agent.send(params.conversationId, initPayload);
+      this.agent.send(params.conversationId, initPayload);
+    } finally { operation.release(); }
   }
 
   async acceptRecommendation(
@@ -420,6 +579,7 @@ export class ConversationsService implements OnModuleDestroy {
         `Conversation "${params.conversationId}" was not found`
       );
     }
+    if (await this.repository.isFrozen(params.conversationId, params.userId)) throw new ForbiddenException('Completed conversations are read-only');
     if (ConversationStatus.completed === conversation.status) {
       throw new BadRequestException(
         `Conversation "${params.conversationId}" is already completed`
@@ -467,13 +627,38 @@ export class ConversationsService implements OnModuleDestroy {
         this.agent.send(params.conversationId, { type: 'message',
           content: { kind: 'recommendation_rejected', testId: params.rejectedTestId } });
       } else {
-        await this.sendUserMessage({ ...params, kind: 'text', value: 'Хочу создать свой бенчмарк.' });
+        await this.sendUserMessage({ ...params, kind: 'text', value: params.initialMessage?.trim() || 'Хочу создать свой бенчмарк.' });
       }
     }
   }
 
+  ownershipTransferred(conversationId: string): void {
+    this.ownershipOperations.delete(conversationId);
+    this.closeSession(conversationId);
+  }
+
+  private beginOwnershipOperation(conversationId: string) {
+    const operations = this.ownershipOperations.get(conversationId) ?? new Set<symbol>();
+    const token = Symbol(conversationId);
+    operations.add(token);
+    this.ownershipOperations.set(conversationId, operations);
+    return {
+      assertCurrent: () => {
+        if (this.ownershipOperations.get(conversationId) !== operations) throw new NotFoundException('Conversation was not found');
+      },
+      release: () => {
+        operations.delete(token);
+        if (!operations.size && this.ownershipOperations.get(conversationId) === operations) {
+          this.ownershipOperations.delete(conversationId);
+        }
+      },
+    };
+  }
+
   /** Корректно закрыть сессию (по disconnect или isFinal). */
-  closeSession(conversationId: string): void {
+  closeSession(conversationId: string, expectedSession?: symbol): void {
+    if (expectedSession && this.activeSessions.get(conversationId) !== expectedSession) return;
+    this.responseStateHandlers.delete(conversationId);
     if (!this.activeSessions.has(conversationId)) return;
     this.agent.close(conversationId);
     this.activeSessions.delete(conversationId);
@@ -496,6 +681,7 @@ export class ConversationsService implements OnModuleDestroy {
     onAgent: AgentMessageHandler,
     onHypotheses?: HypothesesGeneratedHandler
   ): void {
+    const session = this.activeSessions.get(conversationId) ?? Symbol(conversationId);
     const subscribe = (payload: AgentMessagePayload): void => {
       const previous = this.messageProcessing.get(conversationId) ??
         Promise.resolve();
@@ -504,7 +690,8 @@ export class ConversationsService implements OnModuleDestroy {
           conversationId,
           payload,
           onAgent,
-          onHypotheses
+          onHypotheses,
+          session
         )
       );
       this.messageProcessing.set(conversationId, current);
@@ -525,50 +712,85 @@ export class ConversationsService implements OnModuleDestroy {
 
     this.agent.connect(conversationId);
     this.agent.onMessage(conversationId, subscribe);
-    this.activeSessions.set(conversationId, this.agent);
+    this.activeSessions.set(conversationId, session);
   }
 
   private async handleAgentMessage(
     conversationId: string,
     payload: AgentMessagePayload,
     onAgent: AgentMessageHandler,
-    onHypotheses?: HypothesesGeneratedHandler
+    onHypotheses: HypothesesGeneratedHandler | undefined,
+    session: symbol
   ): Promise<void> {
     try {
       // Ignore stale frames from a transport that has already been closed.
-      if (!this.activeSessions.has(conversationId)) return;
+      if (this.activeSessions.get(conversationId) !== session) return;
+      let responseState: ConversationResponseState | null = null;
+      if (payload.requestId && payload.attempt) {
+        responseState = await this.repository.findResponseState(conversationId, payload.requestId);
+        // A failed or superseded attempt must not create messages, recommendations or jobs.
+        if (!responseState || responseState.attempt !== payload.attempt || 'failed' === responseState.status) return;
+      }
+      if (AgentMessageType.Progress === payload.type) {
+        if ('pending' !== responseState?.status) return;
+        if (payload.content.stage) {
+          const saved = await this.repository.updateResponseProgress(conversationId, payload.requestId, payload.attempt,
+            { stage: payload.content.stage, message: payload.content.message });
+          if (saved && this.activeSessions.get(conversationId) === session) this.responseStateHandlers.get(conversationId)?.({
+            conversationId, responseState: saved,
+          });
+        } else onAgent({ ...payload, conversationId });
+        return;
+      }
 
       if (AgentMessageType.Error === payload.type) {
-        onAgent({ ...payload, conversationId });
-        this.closeSession(conversationId);
+        if ('responded' === responseState?.status) {
+          await this.saveWorkflowError(conversationId, payload, onAgent);
+          return;
+        }
+        const failed = await this.recordResponse(conversationId, payload, 'failed');
+        if (payload.requestId && !failed) {
+          const current = await this.repository.findResponseState(conversationId, payload.requestId);
+          if ('responded' === current?.status && current.attempt === payload.attempt) {
+            await this.saveWorkflowError(conversationId, payload, onAgent);
+          }
+          return;
+        }
+        if (this.activeSessions.get(conversationId) !== session) return;
+        if (!payload.requestId) {
+          onAgent({ ...payload, conversationId, content: { message: 'Соединение с сервисом ответов прервано.' } });
+        }
+        this.closeSession(conversationId, session);
         return;
       }
 
       this.assertAgentPayload(payload);
 
       if (AgentMessageType.Message === payload.type) {
-        const saved = await this.repository.createMessage({
+        const saved = await this.saveAgentMessage(payload, {
           id: payload.eventId, conversationId, role: MessageRole.agent,
           kind: MessageKind.text, content: payload.content.label, options: null,
         });
+        if (!saved || this.activeSessions.get(conversationId) !== session) return;
         if (payload.eventId) this.agent.acknowledgeMessage?.(conversationId, payload.eventId);
         onAgent({ ...payload, id: saved.id, conversationId });
       } else if (AgentMessageType.Recommendations === payload.type) {
+        const saved = await this.saveAgentMessage(payload, {
+          id: payload.eventId, conversationId, role: MessageRole.agent,
+          kind: MessageKind.text, content: payload.content.label,
+          options: { kind: 'recommendations', benchmarks: payload.content.benchmarks },
+        });
+        if (!saved || this.activeSessions.get(conversationId) !== session) return;
         const testIds = [...new Set(payload.content.benchmarks.map(({ testId }) => testId))];
         const createdRecommendations = testIds.length
           ? await this.recommendationsService.createMany({ conversationId, testIds }) : [];
         const recommendations = testIds.flatMap((testId) =>
           createdRecommendations.filter((recommendation) => recommendation.testId === testId)
         );
-        const saved = await this.repository.createMessage({
-          id: payload.eventId, conversationId, role: MessageRole.agent,
-          kind: MessageKind.text, content: payload.content.label,
-          options: { kind: 'recommendations', benchmarks: payload.content.benchmarks },
-        });
         if (payload.eventId) this.agent.acknowledgeMessage?.(conversationId, payload.eventId);
         onAgent({ ...payload, id: saved.id, conversationId, recommendations });
       } else if (AgentMessageType.Question === payload.type) {
-        const saved = await this.repository.createMessage({
+        const saved = await this.saveAgentMessage(payload, {
           id: payload.eventId,
           conversationId,
           role: MessageRole.agent,
@@ -578,11 +800,12 @@ export class ConversationsService implements OnModuleDestroy {
           options: payload.content.options ?? null,
           interviewState: payload.content.interviewState ?? null,
         });
+        if (!saved || this.activeSessions.get(conversationId) !== session) return;
 
         if (payload.eventId) this.agent.acknowledgeMessage?.(conversationId, payload.eventId);
         onAgent({ ...payload, id: saved.id, conversationId });
       } else if (AgentMessageType.Result === payload.type) {
-        const saved = await this.repository.createMessage({
+        const saved = await this.saveAgentMessage(payload, {
           id: payload.eventId,
           conversationId,
           role: MessageRole.agent,
@@ -594,16 +817,18 @@ export class ConversationsService implements OnModuleDestroy {
               ? { testId: payload.content.testId }
               : {}),
             status: payload.content.status,
+            ...(payload.content.resultKey ? { resultKey: payload.content.resultKey } : {}),
             ...(payload.content.generationJobId
               ? { generationJobId: payload.content.generationJobId }
               : {}),
           },
         });
+        if (!saved || this.activeSessions.get(conversationId) !== session) return;
 
         if (payload.eventId) this.agent.acknowledgeMessage?.(conversationId, payload.eventId);
         onAgent({ ...payload, id: saved.id, conversationId });
       } else if (AgentMessageType.Hypotheses === payload.type) {
-        const saved = await this.repository.createMessage({
+        const saved = await this.saveAgentMessage(payload, {
           id: payload.eventId,
           conversationId,
           role: MessageRole.agent,
@@ -612,6 +837,7 @@ export class ConversationsService implements OnModuleDestroy {
           optionId: null,
           options: { testId: payload.content.testId },
         });
+        if (!saved || this.activeSessions.get(conversationId) !== session) return;
 
         const generation = await this.hypothesesService.createGeneration({
           conversationId,
@@ -624,6 +850,11 @@ export class ConversationsService implements OnModuleDestroy {
         onAgent({ ...payload, id: saved.id, conversationId });
       }
     } catch (error) {
+      if (this.activeSessions.get(conversationId) !== session) return;
+      if (error instanceof NotFoundException) {
+        this.closeSession(conversationId, session);
+        return;
+      }
       const message = (error as Error).message ?? 'Internal error';
       this.logger.error(
         `Failed to process agent message for conversationId="${conversationId}": ${message}`
@@ -635,8 +866,53 @@ export class ConversationsService implements OnModuleDestroy {
         conversationId,
         content: { message },
       });
-      this.closeSession(conversationId);
+      this.closeSession(conversationId, session);
     }
+  }
+
+  private async saveWorkflowError(conversationId: string,
+    payload: Extract<AgentMessagePayload, { type: AgentMessageType.Error }>, onAgent: AgentMessageHandler): Promise<void> {
+    const label = 'Не удалось завершить ответ. Уже полученные результаты сохранены.';
+    if (!payload.eventId) {
+      onAgent({ ...payload, conversationId, content: { message: label } });
+      return;
+    }
+    const saved = await this.saveAgentMessage(payload, {
+      id: payload.eventId, conversationId, role: MessageRole.agent, kind: MessageKind.text, content: label,
+      options: { kind: 'workflow_error', requestId: payload.requestId!, attempt: payload.attempt! },
+    });
+    if (saved) onAgent({ type: AgentMessageType.Message, isFinal: false, id: saved.id, conversationId,
+      requestId: payload.requestId, attempt: payload.attempt, content: { kind: 'text', label } });
+    // A late workflow error must not close a newer turn on the same session.
+  }
+
+  private async saveAgentMessage(payload: AgentMessagePayload, data: CreateMessageInput): Promise<Message | null> {
+    const meaningful = AgentMessageType.Hypotheses === payload.type ? payload.content.hypotheses.length > 0
+      : AgentMessageType.Error !== payload.type && AgentMessageType.Progress !== payload.type && (Boolean(payload.content.label.trim()) ||
+        (AgentMessageType.Recommendations === payload.type && payload.content.benchmarks.length > 0));
+    const saved = await this.repository.createMessage({ ...data,
+      ...(this.agent instanceof AgentMockService && 'dev' === this.config.get<string>('nodeEnv') &&
+        AgentMessageType.Result === payload.type && 'mock_draft_ready' === payload.content.resultKey
+        ? { completeDemo: true } : {}),
+      ...(payload.requestId && payload.attempt ? {
+        response: { requestId: payload.requestId, attempt: payload.attempt,
+          ...(!meaningful || false === payload.turnComplete ? { settle: false } : {}) },
+      } : {}),
+    });
+    if (saved?.responseState) this.responseStateHandlers.get(data.conversationId)?.({
+      conversationId: data.conversationId, responseState: saved.responseState,
+    });
+    return saved;
+  }
+
+  private async recordResponse(conversationId: string, payload: AgentMessagePayload,
+    status: 'responded' | 'failed'): Promise<ConversationResponseState | null> {
+    // Uncorrelated transport failures cannot prove that the remote turn stopped.
+    if (!payload.requestId || !payload.attempt) return null;
+    const responseState = await this.repository.completeResponse(conversationId, payload.requestId, payload.attempt, status,
+      'failed' === status ? { code: 'AGENT_RESPONSE_FAILED', message: 'Не удалось получить ответ. Повторите попытку.', retryable: true } : null);
+    if (responseState) this.responseStateHandlers.get(conversationId)?.({ conversationId, responseState });
+    return responseState;
   }
 
   private assertAgentPayload(
@@ -664,9 +940,9 @@ export class ConversationsService implements OnModuleDestroy {
   }
 
   /** Сборка истории Interviewer: сообщения плюс исходные поисковые запросы. */
-  private async buildHistory(conversationId: string, userId: string): Promise<HistoryEntry[]> {
-    const conversation = await this.repository.findByIdWithMessages(conversationId, userId);
-    if (!conversation) return [];
+  private async buildHistory(conversationId: string, userId: string, detail?: ConversationWithMessages | null): Promise<HistoryEntry[]> {
+    const conversation = detail ?? await this.repository.findByIdWithMessages(conversationId, userId);
+    if (!conversation) throw new NotFoundException('Conversation was not found');
 
     return [
       ...conversation.messages.map((message: Message) => ({
@@ -707,6 +983,7 @@ export class ConversationsService implements OnModuleDestroy {
         testId?: string;
         benchmarkId?: string;
         status?: AgentResultContent['status'];
+        resultKey?: AgentResultContent['resultKey'];
         generationJobId?: string;
       };
       const testId = opts.testId ?? opts.benchmarkId;
@@ -725,6 +1002,7 @@ export class ConversationsService implements OnModuleDestroy {
           ...(testId ? { testId } : {}),
           ...(opts.generationJobId ? { generationJobId: opts.generationJobId } : {}),
           status: opts.status ?? 'done',
+          ...(opts.resultKey ? { resultKey: opts.resultKey } : {}),
         },
       };
     }

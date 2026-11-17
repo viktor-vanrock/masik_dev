@@ -31,6 +31,165 @@ const init = {
 };
 
 describe('AgentWsService reconnect context', () => {
+  it('validates ephemeral progress and never appends it to reconnect history', () => {
+    const service = configuredService();
+    const testable = service as unknown as TestableAgentWsService;
+    const state = session(socketStub());
+    testable.sessions.set(conversationId, state);
+    service.send(conversationId, init);
+    const received = jest.fn();
+    service.onMessage(conversationId, received);
+    const requestId = '22222222-2222-4222-8222-222222222222';
+    const progress = { type: AgentMessageType.Progress, isFinal: false, requestId, attempt: 1,
+      content: { message: 'Ищу подходящие тесты' } };
+    testable.onSocketMessage(conversationId, Buffer.from(JSON.stringify(progress)));
+    expect(received).toHaveBeenCalledWith(progress);
+    expect(state.lastInit?.history).toEqual([]);
+    for (const invalid of [
+      { ...progress, requestId: undefined }, { ...progress, attempt: 0 }, { ...progress, isFinal: true },
+      { ...progress, content: { message: ' ' } }, { ...progress, content: { message: 'A'.repeat(501) } },
+      { ...progress, content: { message: { unsafe: true } } },
+      { ...progress, content: { message: 'Составляем бриф', stage: 'inventor' } },
+    ]) testable.onSocketMessage(conversationId, Buffer.from(JSON.stringify(invalid)));
+    expect(received).toHaveBeenCalledTimes(1);
+    service.close(conversationId);
+  });
+
+  it('preserves validated Brief stage and explicit turn completion through normalized frames', () => {
+    const service = configuredService();
+    const testable = service as unknown as TestableAgentWsService;
+    testable.sessions.set(conversationId, session(socketStub()));
+    service.send(conversationId, init);
+    const received = jest.fn();
+    service.onMessage(conversationId, received);
+    const turn = { requestId: '22222222-2222-4222-8222-222222222222', attempt: 1 };
+    const progress = { ...turn, type: 'progress', isFinal: false, content: { stage: 'compose', message: 'Составляем бриф' } };
+    const result = { ...turn, type: 'result', isFinal: true, turnComplete: true,
+      content: { kind: 'result', label: 'Бриф сохранён', status: 'brief_ready' } };
+    const recommendation = { ...turn, type: 'recommendations', isFinal: false, turnComplete: false,
+      content: { kind: 'recommendations', label: 'Нашёл варианты', benchmarks: [] } };
+    for (const payload of [progress, recommendation, result]) {
+      testable.onSocketMessage(conversationId, Buffer.from(JSON.stringify(payload)));
+      expect(received).toHaveBeenLastCalledWith(payload);
+    }
+    testable.onSocketMessage(conversationId, Buffer.from(JSON.stringify({ ...result, turnComplete: 'true' })));
+    expect(received).toHaveBeenCalledTimes(3);
+    service.close(conversationId);
+  });
+
+  it('roundtrips a structured question, its selection and readonly reconnect with original option IDs and labels', () => {
+    const service = configuredService();
+    const testable = service as unknown as TestableAgentWsService;
+    const ws = socketStub();
+    const state = session(ws);
+    testable.sessions.set(conversationId, state);
+    service.send(conversationId, init);
+    const received = jest.fn();
+    service.onMessage(conversationId, received);
+    const eventId = '33333333-3333-4333-8333-333333333333';
+    const options = [{ id: 'accuracy', label: 'Улучшить точность' }, { id: 'speed', label: 'Скорость' }];
+    const question = { type: 'question', isFinal: false, turnComplete: true, eventId,
+      content: { kind: 'question', label: 'Что проверяем?', options } };
+    testable.onSocketMessage(conversationId, Buffer.from(JSON.stringify(question)));
+    expect(received).toHaveBeenCalledWith(question);
+    service.acknowledgeMessage(conversationId, eventId);
+    service.send(conversationId, { type: 'message', content: { kind: 'option', ...options[0] } });
+    expect(JSON.parse(ws.send.mock.calls.at(-1)![0] as string).content).toEqual({ kind: 'option', ...options[0] });
+    state.openedOnce = true;
+    ws.send.mockClear();
+    testable.onSocketOpen(conversationId);
+    expect(JSON.parse(ws.send.mock.calls[0][0] as string)).toMatchObject({ resume: false, history: [
+      { id: eventId, role: 'agent', content: question.content },
+      { role: 'user', content: { kind: 'option', ...options[0] } },
+    ] });
+    service.close(conversationId);
+  });
+
+  it('rejects malformed, ambiguous or unbounded structured question options while retaining legacy free-text questions', () => {
+    const service = configuredService();
+    const testable = service as unknown as TestableAgentWsService;
+    testable.sessions.set(conversationId, session(socketStub()));
+    const received = jest.fn();
+    service.onMessage(conversationId, received);
+    const option = { id: 'topic', label: 'Математика' };
+    const question = { type: 'question', isFinal: false, content: { kind: 'question', label: 'Выберите тему' } };
+    for (const options of [undefined, null, [], [option]]) {
+      testable.onSocketMessage(conversationId, Buffer.from(JSON.stringify({ ...question, content: { ...question.content, options } })));
+    }
+    expect(received).toHaveBeenCalledTimes(4);
+    for (const options of [
+      [{}], [{ ...option, id: ' ' }], [{ ...option, label: ' ' }], [{ ...option, id: 'a'.repeat(129) }],
+      [{ ...option, label: 'a'.repeat(501) }], [option, { ...option, label: 'Физика' }],
+      [option, { id: 'other', label: ' МАТЕМАТИКА ' }],
+      Array.from({ length: 9 }, (_, i) => ({ id: String(i), label: String(i) })),
+    ]) testable.onSocketMessage(conversationId, Buffer.from(JSON.stringify({ ...question, content: { ...question.content, options } })));
+    for (const label of [' ', 'a'.repeat(4001)]) {
+      testable.onSocketMessage(conversationId, Buffer.from(JSON.stringify({ ...question, content: { ...question.content, label } })));
+    }
+    expect(received).toHaveBeenCalledTimes(4);
+    service.close(conversationId);
+  });
+
+  it.each([false, true])('dispatches an explicit retry once, then reconnects readonly (queued=%s)', (queued) => {
+    const service = configuredService();
+    const testable = service as unknown as TestableAgentWsService;
+    const ws = socketStub();
+    if (queued) Object.assign(ws, { readyState: WebSocket.CONNECTING });
+    const state = session(ws);
+    testable.sessions.set(conversationId, state);
+    const requestId = '22222222-2222-4222-8222-222222222222';
+    const retry = { ...init, requestId, attempt: 2, resume: true,
+      history: [{ id: requestId, role: 'user' as const, content: { kind: 'text' as const, label: 'Retry me' } }] };
+    service.send(conversationId, retry);
+    if (queued) {
+      Object.assign(ws, { readyState: WebSocket.OPEN });
+      testable.onSocketOpen(conversationId);
+    }
+    expect(JSON.parse(ws.send.mock.calls[0][0] as string)).toEqual(retry);
+    const received = jest.fn();
+    service.onMessage(conversationId, received);
+    testable.onSocketMessage(conversationId, Buffer.from(JSON.stringify({ type: AgentMessageType.Message, isFinal: false,
+      requestId, attempt: 1, content: { kind: 'text', label: 'Stale answer' } })));
+    expect(received).not.toHaveBeenCalled();
+    state.openedOnce = true;
+    ws.send.mockClear();
+    testable.onSocketOpen(conversationId);
+    expect(JSON.parse(ws.send.mock.calls[0][0] as string)).toEqual({ ...retry, resume: false });
+    expect(state.lastInit?.history).toHaveLength(1);
+    service.close(conversationId);
+  });
+
+  it('preserves turn identity through normalized recommendations/results and readonly reconnect history', () => {
+    const service = configuredService();
+    const testable = service as unknown as TestableAgentWsService;
+    const ws = socketStub();
+    const state = session(ws);
+    testable.sessions.set(conversationId, state);
+    service.send(conversationId, { ...init, resume: false });
+    const requestId = '22222222-2222-4222-8222-222222222222';
+    service.send(conversationId, { type: 'message', requestId, attempt: 1, content: { kind: 'text', label: 'Вопрос' } });
+    expect(state.lastInit?.history[0].id).toBe(requestId);
+    const received = jest.fn();
+    service.onMessage(conversationId, received);
+    for (const content of [
+      { type: AgentMessageType.Recommendations, content: { kind: 'recommendations', label: 'Найдены тесты', benchmarks: [] } },
+      { type: AgentMessageType.Result, content: { kind: 'result', label: 'Результат', status: 'done' } },
+    ]) {
+      testable.onSocketMessage(conversationId, Buffer.from(JSON.stringify({ ...content, isFinal: false, requestId, attempt: 1 })));
+      expect(received).toHaveBeenLastCalledWith(expect.objectContaining({ requestId, attempt: 1 }));
+    }
+    const count = received.mock.calls.length;
+    testable.onSocketMessage(conversationId, Buffer.from(JSON.stringify({ type: AgentMessageType.Error, isFinal: true,
+      requestId, content: { message: 'Missing attempt' } })));
+    expect(received).toHaveBeenCalledTimes(count);
+    state.openedOnce = true;
+    ws.send.mockClear();
+    testable.onSocketOpen(conversationId);
+    expect(JSON.parse(ws.send.mock.calls[0][0] as string)).toMatchObject({ resume: false,
+      history: expect.arrayContaining([expect.objectContaining({ id: requestId })]) });
+    service.close(conversationId);
+  });
+
   it('acknowledges persisted output IDs and translates nested recommendation history for replay', () => {
     const service = configuredService();
     const testable = service as unknown as TestableAgentWsService;
@@ -267,7 +426,7 @@ describe('AgentWsService real WebSocket recovery', () => {
     });
     expect(await finalError()).toEqual({ type: AgentMessageType.Error, isFinal: true,
       content: { message: 'Interviewer connection failed after all reconnect attempts' } });
-    expect(receivedInit).toEqual([init, init, init]);
+    expect(receivedInit).toEqual([init, { ...init, resume: false }, { ...init, resume: false }]);
     expect(service.getLoadSnapshot().activeSessions).toBe(0);
   });
 
@@ -546,6 +705,25 @@ describe('AgentWsService message delivery', () => {
     );
 
     expect(received).not.toHaveBeenCalled();
+    service.close(conversationId);
+  });
+
+  it('preserves terminal brief_ready without a job and rejects fake execution IDs', () => {
+    const service = configuredService();
+    const testable = service as unknown as TestableAgentWsService;
+    testable.sessions.set(conversationId, session(socketStub()));
+    const received = jest.fn();
+    service.onMessage(conversationId, received);
+    const prepared = { type: AgentMessageType.Result, isFinal: true,
+      content: { kind: 'result', label: 'Оставьте контакты — пришлём результат позже.', status: 'brief_ready' } };
+    testable.onSocketMessage(conversationId, Buffer.from(JSON.stringify(prepared)));
+    expect(received).toHaveBeenCalledWith(prepared);
+    for (const invalid of [
+      { ...prepared, isFinal: false },
+      { ...prepared, content: { ...prepared.content, generationJobId: conversationId } },
+      { ...prepared, content: { ...prepared.content, testId: 'fake-result' } },
+    ]) testable.onSocketMessage(conversationId, Buffer.from(JSON.stringify(invalid)));
+    expect(received).toHaveBeenCalledTimes(1);
     service.close(conversationId);
   });
 

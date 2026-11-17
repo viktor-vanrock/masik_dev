@@ -8,7 +8,7 @@ export const GIGACHAT_SEARCH_CONFIG = {
   model: 'Embeddings-2',
   dimensions: 1024,
   sourceDimensions: 1024,
-  specId: 'gigachat:Embeddings-2:benchmark-test-document-v1:dim-1024:l2:chunk400b-mean-v1',
+  specId: 'gigachat:Embeddings-2:benchmark-test-document-v1:dim-1024:l2:whole-input-v1',
   timeoutMs: 120_000,
   maxRetries: 2,
   retryDelayMs: 250,

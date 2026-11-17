@@ -98,6 +98,11 @@ export class ExternalBenchmarkTestFiltersDto {
   @IsBoolean()
   isGenerated?: boolean;
 
+  @ApiPropertyOptional({ example: true })
+  @IsOptional()
+  @IsBoolean()
+  isBanking?: boolean;
+
   @ApiPropertyOptional({ type: [String], example: ['Algebra'] })
   @IsOptional()
   @IsArray()

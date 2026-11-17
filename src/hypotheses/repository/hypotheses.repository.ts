@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { assertMutableConversation, lockConversation } from '@/conversations/conversation-access';
 import {
   HypothesisGeneration,
   HypothesisGenerationStatus,
@@ -25,6 +26,7 @@ export class HypothesesRepository implements IHypothesesRepository {
     );
 
     return this.prisma.$transaction(async (tx) => {
+      assertMutableConversation(await lockConversation(tx, params.conversationId));
       // Берём advisory-блокировку на время транзакции (ключ — хэш conversationId).
       // Она сериализует выдачу attemptNumber только для одного и того же чата
       // (разные чаты друг друга не блокируют) и сама снимается на commit/rollback.

@@ -6,7 +6,11 @@ export type ModelScoreType = {
   metricId?: string;
   metricName?: string;
   score: number;
+  auqtc?: number;
+  tokensPerSec?: number;
   isOpenSource: boolean;
+  architecture?: string;
+  sourceMode?: string;
   isHumanBaseline?: boolean;
   obtainedAt?: string;
 };
@@ -41,6 +45,7 @@ export type DatasetSubsampleType = {
   description?: string;
   split?: string;
   sizeInSamples: number;
+  sizeDescription?: string | null;
   medianSampleSizeWords: number;
   requestLengthDist: BenchmarkLengthDistributionType;
   responseLengthDist: BenchmarkLengthDistributionType;
@@ -55,6 +60,7 @@ export type CodeBaseType = {
 export type BenchmarkType = {
   id: string;
   suiteId?: string;
+  isBanking: boolean;
 
   name: string;
   nameEn: string;
@@ -93,6 +99,7 @@ export type BenchmarkType = {
   skills: string[];
 
   sizeInSamples: number;
+  sizeDescription?: string | null;
   medianSampleSizeWords: number;
 
   requestLengthDist: BenchmarkLengthDistributionType;
@@ -115,6 +122,8 @@ export type BenchmarkType = {
   requiredGigaChatQualityLevel?: string;
 
   scores: ModelScoreType[];
+  /** Management-only: persisted specification lock or any MetricResult. */
+  specificationLocked?: boolean;
   datasetSubsamples: DatasetSubsampleType[];
 
   gigaMetricAdapterName?: string;

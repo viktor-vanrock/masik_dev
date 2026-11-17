@@ -2,6 +2,10 @@ import { IsIn, IsOptional, IsString, IsUUID } from 'class-validator';
 import { MessageKind } from '@/generated/prisma/enums';
 
 export class SendMessageDto {
+  @IsOptional()
+  @IsUUID('4')
+  requestId?: string;
+
   @IsUUID('4')
   conversationId!: string;
 

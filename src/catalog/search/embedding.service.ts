@@ -165,49 +165,16 @@ export class EmbeddingService {
     inputs: readonly string[],
     signal?: AbortSignal
   ): Promise<readonly EmbeddingVector[]> {
-    // Embeddings-2 has a 512-token window. A conservative UTF-8 byte bound
-    // stays below that window without truncating multilingual documents.
-    const groups = inputs.map((input) => {
-      const chunks: string[] = [];
-      let chunk = '';
-      let bytes = 0;
-      for (const character of input) {
-        const size = Buffer.byteLength(character, 'utf8');
-        if (bytes + size > 400) {
-          if (chunk.trim()) chunks.push(chunk);
-          chunk = '';
-          bytes = 0;
-        }
-        chunk += character;
-        bytes += size;
-      }
-      if (chunk.trim()) chunks.push(chunk);
-      return chunks;
-    });
-    const chunks = groups.flat();
+    // Batch whole texts; each input gets exactly one provider vector.
     const embedded: EmbeddingVector[] = [];
-    for (let offset = 0; offset < chunks.length; offset += this.config.batchSize) {
+    for (let offset = 0; offset < inputs.length; offset += this.config.batchSize) {
       signal?.throwIfAborted();
       embedded.push(...await this.fetchEmbeddings(
-        chunks.slice(offset, offset + this.config.batchSize), signal
+        inputs.slice(offset, offset + this.config.batchSize), signal
       ));
     }
     signal?.throwIfAborted();
-    let offset = 0;
-    return groups.map((group, index) => {
-      const values = Array<number>(this.config.dimensions).fill(0);
-      for (const chunk of group) {
-        const vector = embedded[offset++];
-        if (!vector) throw new Error('Incomplete GigaChat chunk embeddings');
-        const weight = Buffer.byteLength(chunk, 'utf8');
-        vector.values.forEach((value, axis) => { values[axis] += value * weight; });
-      }
-      return {
-        values: this.prepareVector(values, index),
-        dimensions: this.config.dimensions,
-        model: this.config.model,
-      };
-    });
+    return embedded;
   }
 
   private prepareVector(value: unknown, index: number): readonly number[] {

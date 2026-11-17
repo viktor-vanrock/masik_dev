@@ -22,7 +22,7 @@
 | Результаты | В контракте оставались следы Run/subsample scope | `MetricResult` относится только к Test; `runId`, `subsetId`, `subsampleId` отклоняются | Карточка → «Результаты», Postman folder `03` |
 | Несколько Metric | Было неясно, нужен ли общий score | Каждая Metric и её результат отображаются отдельно; общего score нет | Карточка → «Результаты» |
 | Human baseline | Мог моделироваться как `Model=Human` | Human baseline — поле Test; synthetic Human result запрещён | Карточка → «Результаты», Postman folder `03` |
-| История | Спецификацию можно было испортить после появления результатов | После первого MetricResult спецификация и удаление Test заблокированы до появления версионирования | Postman folder `03` |
+| Редактирование с результатами | Приходилось пересоздавать Test для исправления полей | Полный валидный PATCH сохраняет UUID и MetricResult; удаление с результатами защищено, истории спецификаций пока нет | Postman folder `03` |
 | Удаление | Связанные сущности могли терять историю | Нельзя удалить Benchmark с активными Test и Metric, назначенную Test/имеющую историю; soft-delete/restore Test проверены | Postman folder `02`/`03`/`05` |
 | Будущее выделение | Не было надёжной границы интеграции | Изменения Benchmark/Test пишут versioned snapshot/delete events в Transactional Outbox; Kafka пока можно держать выключенной | таблица `outbox_messages`, e2e `benchmark-outbox`/`catalog-benchmark-projection` |
 

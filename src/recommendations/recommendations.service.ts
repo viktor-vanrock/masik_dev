@@ -74,7 +74,10 @@ export class RecommendationsService {
   async updateStatus(
     params: UpdateRecommendationStatusParams
   ): Promise<UpdateRecommendationStatusResult> {
-    const recommendation = await this.repository.findById(params.id);
+    const find = () => params.userId
+      ? this.repository.findByIdForUser(params.id, params.userId)
+      : this.repository.findById(params.id);
+    const recommendation = await find();
     if (!recommendation) {
       throw new NotFoundException(
         `Recommendation "${params.id}" was not found`
@@ -91,14 +94,15 @@ export class RecommendationsService {
 
     const updated = await this.repository.updatePendingStatus(
       params.id,
-      params.status
+      params.status,
+      params.userId
     );
     if (updated) return { recommendation: updated, transitioned: true };
 
     // Another handler/process won the compare-and-set between our read and
     // update. A duplicate of the same command is idempotent; an opposite
     // command remains a conflict.
-    const current = await this.repository.findById(params.id);
+    const current = await find();
     if (current?.status === params.status) {
       return { recommendation: current, transitioned: false };
     }

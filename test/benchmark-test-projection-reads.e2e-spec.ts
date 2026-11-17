@@ -114,6 +114,37 @@ describe('Benchmark Test projection reads (e2e)', () => {
     }
   });
 
+  it('filters explicit banking metadata across flat and grouped reads without changing suite membership', async () => {
+    await applySuite(suiteId, 'Mixed Suite');
+    await applyTest(snapshot(firstTestId, { name: 'Non-banking name', domainIds: [] }));
+    await applyTest(snapshot(secondTestId, { name: 'Banking in the name is not classification', domainIds: [] }));
+    await createPublicationEntries();
+    await prisma.catalogEntry.update({ where: { testId: secondTestId }, data: { status: BenchmarkValidationStatus.published } });
+    await prisma.catalogEntry.update({ where: { testId: firstTestId }, data: { isBanking: true } });
+    for (const [isBanking, expectedId] of [[true, firstTestId], [false, secondTestId]] as const) {
+      await request(app.getHttpServer()).get(`/api/benchmark-tests?isBanking=${isBanking}&page=1&limit=1`)
+        .expect(200).expect(({ body }) => {
+          expect(body.total).toBe(1);
+          expect(body.data).toMatchObject([{ id: expectedId, suiteId, isBanking }]);
+        });
+      await request(app.getHttpServer()).get(`/api/catalog?isBanking=${isBanking}&search=Mixed`)
+        .expect(200).expect(({ body }) => {
+          expect(body.total).toBe(1);
+          expect(body.data).toMatchObject([{
+            benchmark: { id: suiteId, benchmarkTestsCount: 2, matchedTestsCount: 1 },
+            tests: [{ id: expectedId, isBanking }],
+          }]);
+        });
+      const managed = await benchmarkTests.findAllForManagement({ page: 1, limit: 10, isBanking });
+      expect(managed).toMatchObject({ total: 1, data: [{ id: expectedId, isBanking }] });
+    }
+    await request(app.getHttpServer()).get('/api/benchmark-tests').expect(200)
+      .expect(({ body }) => expect(body.total).toBe(2));
+    for (const value of ['yes', '1', 'true&isBanking=false', 'null', '']) {
+      await request(app.getHttpServer()).get(`/api/benchmark-tests?isBanking=${value}`).expect(400);
+    }
+  });
+
   it('builds every filter option from projected Test data', async () => {
     const macroGroup = await prisma.dictMacroGroup.create({
       data: { name: 'Macro', nameEn: 'Macro EN' },
@@ -197,6 +228,31 @@ describe('Benchmark Test projection reads (e2e)', () => {
           abilityTags: ['projection-tag'],
         });
       });
+  });
+
+  it('exposes the complete write lock only in management reads, including hidden human results', async () => {
+    await applySuite(suiteId, 'Lock Suite');
+    const persistedLock = { ...snapshot(firstTestId),
+      specificationLockedAt: '2026-09-11T12:00:00.000Z', specificationLockReason: 'metric_result' };
+    await applyTest(persistedLock);
+    await applyTest(snapshot(secondTestId));
+    await createPublicationEntries();
+
+    expect(await benchmarkTests.findBenchmarkById(firstTestId)).toMatchObject({ specificationLocked: true, scores: [] });
+    expect(await benchmarkTests.findBenchmarkById(secondTestId)).toMatchObject({ specificationLocked: false, scores: [] });
+    expect(await benchmarkTests.findPublishedBenchmarkById(firstTestId)).not.toHaveProperty('specificationLocked');
+
+    const metricId = await createMetricFixtures();
+    await prisma.metricResult.deleteMany();
+    await prisma.metricResult.create({ data: {
+      benchmarkId: suiteId, testId: secondTestId, metricId, modelId: 'human', value: 0.99,
+    } });
+    const result = await benchmarkTests.findAllForManagement({ page: 1, limit: 10 });
+    expect(result.data).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: firstTestId, specificationLocked: true, scores: [] }),
+      expect.objectContaining({ id: secondTestId, specificationLocked: true, scores: [] }),
+    ]));
+    expect(await benchmarkTests.findBenchmarkById(secondTestId)).toMatchObject({ specificationLocked: true, scores: [] });
   });
 
   it('keeps Catalog publication authoritative while reading content from projection', async () => {
@@ -348,6 +404,16 @@ describe('Benchmark Test projection reads (e2e)', () => {
       firstTestId,
     ]);
 
+    await prisma.catalogEntry.createMany({ data: [firstTestId, secondTestId].map(testId => ({
+      testId, status: BenchmarkValidationStatus.published,
+    })) });
+    for (const sortColumn of ['difficulty', 'language', 'sizeInSamples']) {
+      const response = await request(app.getHttpServer()).get('/api/catalog')
+        .query({ sortColumn, sortDirection: 'ASC' }).expect(200);
+      const ids = response.body.data[0].tests.map(({ id }: { id: string }) => id);
+      expect(ids).toEqual('language' === sortColumn ? [firstTestId, secondTestId] : [secondTestId, firstTestId]);
+    }
+
     await projection.apply(
       {
         eventId: randomUUID(),
@@ -370,6 +436,70 @@ describe('Benchmark Test projection reads (e2e)', () => {
     await expect(
       benchmarkTests.findAllForManagement({ page: 1, limit: 10 })
     ).resolves.toMatchObject({ total: 0, data: [] });
+  });
+
+  it('honors name and creation sorting for suite lists and grouped tests in both directions', async () => {
+    const secondSuiteId = randomUUID();
+    const thirdTestId = randomUUID();
+    await applySuite(suiteId, 'Z Suite', '2026-09-11T10:00:00.000Z');
+    await applySuite(secondSuiteId, 'A Suite', '2026-09-12T10:00:00.000Z');
+    await applyTest(snapshot(firstTestId, { name: 'Z Test' }));
+    await applyTest({ ...snapshot(secondTestId, { name: 'A Test' }), createdAt: '2026-09-12T10:00:00.000Z' });
+    await applyTest(snapshot(thirdTestId, { suiteId: secondSuiteId, name: 'Third Test' }));
+    await createGroupedPublicationEntries(thirdTestId);
+
+    for (const sortColumn of ['name', 'createdAt']) {
+      for (const sortDirection of ['ASC', 'DESC']) {
+        const ascendingSuites = 'name' === sortColumn ? [secondSuiteId, suiteId] : [suiteId, secondSuiteId];
+        const ascendingTests = 'name' === sortColumn ? [secondTestId, firstTestId] : [firstTestId, secondTestId];
+        const expectedSuites = 'ASC' === sortDirection ? ascendingSuites : [...ascendingSuites].reverse();
+        const expectedTests = 'ASC' === sortDirection ? ascendingTests : [...ascendingTests].reverse();
+        for (const route of ['/api/benchmarks', '/api/catalog']) {
+          const query = { sortColumn, sortDirection, limit: 1000 };
+          const response = await request(app.getHttpServer()).get(route).query(query).expect(200);
+          const repeated = await request(app.getHttpServer()).get(route).query(query).expect(200);
+          expect(response.body).toEqual(repeated.body);
+          const groups = response.body.data;
+          expect(groups.map((group: { id: string; benchmark?: { id: string } }) => group.benchmark?.id ?? group.id))
+            .toEqual(expectedSuites);
+          if ('/api/catalog' === route) {
+            expect(groups.find((group: { benchmark: { id: string } }) => group.benchmark.id === suiteId)
+              .tests.map(({ id }: { id: string }) => id)).toEqual(expectedTests);
+          }
+          const page = await request(app.getHttpServer()).get(route).query({ ...query, limit: 1, page: 2 }).expect(200);
+          expect(page.body.total).toBe(2);
+          expect(page.body.data[0].benchmark?.id ?? page.body.data[0].id).toBe(expectedSuites[1]);
+        }
+      }
+    }
+  });
+
+  it('rejects fractional or malformed pagination and advertises valid sort direction casing', async () => {
+    for (const route of ['/api/catalog', '/api/benchmarks', '/api/benchmark-tests']) {
+      for (const field of ['page', 'limit']) {
+        for (const value of ['1.5', '1abc']) {
+          await request(app.getHttpServer()).get(route).query({ [field]: value }).expect(400);
+        }
+      }
+      const response = await request(app.getHttpServer()).get(route).query({ sortDirection: 'asc' }).expect(400);
+      expect(response.body.message).toContain('Sort direction must be either ASC or DESC');
+      await request(app.getHttpServer()).get(route).query({ page: 1, limit: 1, sortDirection: 'ASC' }).expect(200);
+    }
+  });
+
+  it('preserves an authoritative nonzero sample size in detail and exact grouped filters', async () => {
+    await applySuite(suiteId, 'Sample size proof');
+    await applyTest(snapshot(firstTestId, { name: 'Size 498', sizeInSamples: 498 }));
+    await prisma.catalogEntry.create({ data: { testId: firstTestId, status: BenchmarkValidationStatus.published } });
+    const projected = await prisma.catalogTestProjection.findUniqueOrThrow({ where: { testId: firstTestId } });
+    expect(projected.sizeInSamples).toBe(498);
+    const detail = await request(app.getHttpServer()).get(`/api/benchmark-tests/${firstTestId}`).expect(200);
+    expect(detail.body.sizeInSamples).toBe(498);
+    const matched = await request(app.getHttpServer()).get('/api/catalog').query({ sizeMin: 498, sizeMax: 498 }).expect(200);
+    expect(matched.body.total).toBe(1);
+    expect(matched.body.data[0].tests).toEqual([expect.objectContaining({ id: firstTestId, sizeInSamples: 498 })]);
+    const absent = await request(app.getHttpServer()).get('/api/catalog').query({ sizeMax: 0 }).expect(200);
+    expect(absent.body).toMatchObject({ total: 0, data: [] });
   });
 
   it('preserves grouped Catalog search semantics and pagination by suites', async () => {

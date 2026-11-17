@@ -32,6 +32,13 @@ export class BenchmarkJobsController {
     return this.jobs.getBySession(sessionId);
   }
 
+  @Post('session/:sessionId/:jobId/cancel')
+  @HttpCode(200)
+  cancel(@Param('sessionId', new ParseUUIDPipe()) sessionId: string,
+    @Param('jobId', new ParseUUIDPipe()) jobId: string) {
+    return this.jobs.cancelForSession(sessionId, jobId);
+  }
+
   @Post(':id/heartbeat')
   @HttpCode(200)
   heartbeat(@Param('id', new ParseUUIDPipe()) id: string, @Body() body: unknown) {

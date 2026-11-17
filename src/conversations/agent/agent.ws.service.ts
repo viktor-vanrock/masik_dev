@@ -10,6 +10,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 import WebSocket, { type RawData } from 'ws';
 import { AgentMessageType } from '@/common/enums/agentMessageType.enum';
+import { BRIEF_STAGES, BriefProgress } from '../response-state';
 import type {
   AgentInitPayload,
   AgentMessagePayload,
@@ -166,9 +167,9 @@ implements IAgentService, OnModuleInit, OnModuleDestroy {
         this.failSession(conversationId, this.errorMessage(error));
         throw error;
       }
-      if ('init' === data.type) session.lastInit = data;
+      if ('init' === data.type) session.lastInit = { ...data, resume: false };
       if ('message' === data.type) {
-        this.rememberHistory(conversationId, { role: 'user', content: data.content });
+        this.rememberHistory(conversationId, { role: 'user', content: data.content, ...(data.requestId ? { id: data.requestId } : {}) });
       }
       this.resetIdleTimeout(conversationId);
       return;
@@ -196,7 +197,7 @@ implements IAgentService, OnModuleInit, OnModuleDestroy {
 
     session.pending.push(data);
     session.pendingBytes += payloadBytes;
-    if ('init' === data.type) session.lastInit = data;
+    if ('init' === data.type) session.lastInit = { ...data, resume: false };
     this.resetIdleTimeout(conversationId);
   }
 
@@ -344,7 +345,8 @@ implements IAgentService, OnModuleInit, OnModuleDestroy {
     for (const payload of drained) {
       if (!this.tryRawSend(session.ws, payload, conversationId)) return;
       if ('message' === payload.type) {
-        if (!this.rememberHistory(conversationId, { role: 'user', content: payload.content })) return;
+        if (!this.rememberHistory(conversationId, { role: 'user', content: payload.content,
+          ...(payload.requestId ? { id: payload.requestId } : {}) })) return;
       }
     }
 
@@ -378,6 +380,8 @@ implements IAgentService, OnModuleInit, OnModuleDestroy {
       );
       return;
     }
+    if (payload.requestId && payload.requestId === session.lastInit?.requestId &&
+        payload.attempt !== session.lastInit.attempt) return;
 
     const isReplay = Boolean(payload.eventId && (
       session.lastInit?.history.some((entry) => entry.id === payload.eventId) ||
@@ -663,9 +667,27 @@ implements IAgentService, OnModuleInit, OnModuleDestroy {
 
   private parseAgentMessagePayload(value: unknown): AgentMessagePayload | null {
     if (!value || typeof value !== 'object') return null;
-    const obj = value as { type?: unknown; content?: unknown; isFinal?: unknown; eventId?: unknown };
+    const obj = value as {
+      type?: unknown; content?: unknown; isFinal?: unknown; eventId?: unknown;
+      requestId?: unknown; attempt?: unknown; turnComplete?: unknown;
+    };
     if (obj.eventId !== undefined && (typeof obj.eventId !== 'string' ||
         !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(obj.eventId))) return null;
+    if (obj.requestId !== undefined && (typeof obj.requestId !== 'string' ||
+        !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(obj.requestId))) return null;
+    if (obj.attempt !== undefined && (!Number.isInteger(obj.attempt) || Number(obj.attempt) < 1)) return null;
+    if ((obj.requestId === undefined) !== (obj.attempt === undefined)) return null;
+    if (obj.turnComplete !== undefined && 'boolean' !== typeof obj.turnComplete) return null;
+    const turn = { ...(obj.requestId ? { requestId: obj.requestId, attempt: obj.attempt as number } : {}),
+      ...(obj.turnComplete !== undefined ? { turnComplete: obj.turnComplete } : {}) };
+    if (AgentMessageType.Progress === obj.type) {
+      const content = obj.content as { message?: unknown; stage?: unknown } | undefined;
+      if (false !== obj.isFinal || !obj.requestId || 'string' !== typeof content?.message ||
+          !content.message.trim() || content.message.length > 500 ||
+          (content.stage !== undefined && !BRIEF_STAGES.includes(content.stage as BriefProgress['stage']))) return null;
+      return { type: AgentMessageType.Progress, isFinal: false, requestId: obj.requestId, attempt: obj.attempt as number,
+        content: { message: content.message.trim(), ...(content.stage ? { stage: content.stage as BriefProgress['stage'] } : {}) } };
+    }
     if (AgentMessageType.Error === obj.type) {
       const content = obj.content as { message?: unknown } | undefined;
       return true === obj.isFinal && 'string' === typeof content?.message
@@ -704,6 +726,7 @@ implements IAgentService, OnModuleInit, OnModuleDestroy {
         benchmarks.push({ testId, ...(candidate.explanation !== undefined ? { explanation: candidate.explanation } : {}) });
       }
       return { type: AgentMessageType.Recommendations, isFinal: false,
+        ...turn,
         ...(obj.eventId ? { eventId: obj.eventId } : {}),
         content: { kind: 'recommendations', label: content.label, benchmarks } };
     }
@@ -711,17 +734,22 @@ implements IAgentService, OnModuleInit, OnModuleDestroy {
       const optionsAreValid =
         undefined === content.options ||
         null === content.options ||
-        (Array.isArray(content.options) &&
+        (Array.isArray(content.options) && content.options.length <= 8 &&
           content.options.every(
             (option) =>
               option &&
               'object' === typeof option &&
               'string' === typeof (option as { id?: unknown }).id &&
-              'string' === typeof (option as { label?: unknown }).label
-          ));
+              'string' === typeof (option as { label?: unknown }).label &&
+              Boolean((option as { id: string }).id.trim()) && (option as { id: string }).id.length <= 128 &&
+              Boolean((option as { label: string }).label.trim()) && (option as { label: string }).label.length <= 500
+          ) &&
+          new Set(content.options.map((option: { id: string }) => option.id.trim())).size === content.options.length &&
+          new Set(content.options.map((option: { label: string }) => option.label.trim().toLowerCase())).size === content.options.length);
       return (
         'question' === content.kind &&
         'string' === typeof content.label &&
+        Boolean(content.label.trim()) && content.label.length <= 4000 &&
         (undefined === content.questionKey || ('string' === typeof content.questionKey &&
           content.questionKey.trim().length > 0 && content.questionKey.length <= 255)) &&
         (undefined === content.interviewState || (
@@ -747,7 +775,8 @@ implements IAgentService, OnModuleInit, OnModuleDestroy {
       if (
         'result' !== content.kind ||
         'string' !== typeof content.label ||
-        !['done', 'finished', 'generating'].includes(String(content.status)) ||
+        !['done', 'finished', 'generating', 'brief_ready'].includes(String(content.status)) ||
+        ('brief_ready' === content.status && (!obj.isFinal || undefined !== content.generationJobId || undefined !== testId)) ||
         ('generating' === content.status && (obj.isFinal ||
           'string' !== typeof content.generationJobId ||
           !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(content.generationJobId))) ||
@@ -759,6 +788,7 @@ implements IAgentService, OnModuleInit, OnModuleDestroy {
 
       return {
         type: AgentMessageType.Result,
+        ...turn,
         isFinal: obj.isFinal,
         ...(obj.eventId ? { eventId: obj.eventId } : {}),
         content: {
@@ -766,7 +796,7 @@ implements IAgentService, OnModuleInit, OnModuleDestroy {
           label: content.label,
           ...(testId ? { testId } : {}),
           ...(content.generationJobId ? { generationJobId: content.generationJobId } : {}),
-          status: content.status as 'done' | 'finished' | 'generating',
+          status: content.status as 'done' | 'finished' | 'generating' | 'brief_ready',
         },
       };
     }
@@ -793,6 +823,7 @@ implements IAgentService, OnModuleInit, OnModuleDestroy {
 
       return {
         type: AgentMessageType.Hypotheses,
+        ...turn,
         isFinal: obj.isFinal,
         ...(obj.eventId ? { eventId: obj.eventId } : {}),
         content: {

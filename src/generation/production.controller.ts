@@ -21,4 +21,11 @@ export class ProductionController {
   ) {
     return this.jobs.startForOwner(id, user.id, body);
   }
+
+  @Post(':jobId/cancel')
+  @HttpCode(200)
+  cancel(@Param('id', new ParseUUIDPipe()) id: string,
+    @Param('jobId', new ParseUUIDPipe()) jobId: string, @CurrentUser() user: RequestUser) {
+    return this.jobs.cancelForOwner(id, user.id, jobId);
+  }
 }

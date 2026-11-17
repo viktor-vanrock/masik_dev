@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '@/prisma/prisma.service';
 import { SettingsAggregateType } from './dictionary.types';
+import { localizeTaxonomyRef } from './taxonomy-labels';
 
 const aggregateSelect = {
   id: true,
@@ -97,9 +98,9 @@ export class SettingsAggregateService {
 
     return {
       taxonomy: {
-        macroGroups,
-        subGroups,
-        abilityTaxons,
+        macroGroups: macroGroups.map((row) => localizeTaxonomyRef('macroGroups', row)),
+        subGroups: subGroups.map((row) => localizeTaxonomyRef('subGroups', row)),
+        abilityTaxons: abilityTaxons.map((row) => localizeTaxonomyRef('abilityTaxons', row)),
       },
       parameters: {
         taskTypes,

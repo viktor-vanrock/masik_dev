@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { SortDirection } from '@/common/enums/sortDirection.enum';
 import { InfiniteDataResponseType } from '@/common/types/infiniteDataResponse.type';
 import { Prisma } from '@/generated/prisma/client';
 import { PrismaService } from '@/prisma/prisma.service';
@@ -27,10 +28,11 @@ export class CatalogBenchmarkProjectionQueryService {
         : {}),
     };
     const skip = (query.page - 1) * query.limit;
+    const direction = SortDirection.Asc === query.sortDirection ? 'asc' : 'desc';
     const [rows, total] = await this.prisma.$transaction([
       this.prisma.catalogBenchmarkProjection.findMany({
         where,
-        orderBy: [{ sourceCreatedAt: 'desc' }, { benchmarkId: 'asc' }],
+        orderBy: ['name' === query.sortColumn ? { name: direction } : { sourceCreatedAt: direction }, { benchmarkId: 'asc' }],
         skip,
         take: query.limit,
       }),

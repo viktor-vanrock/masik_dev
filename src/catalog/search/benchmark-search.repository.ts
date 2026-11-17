@@ -180,6 +180,45 @@ export class BenchmarkSearchRepository {
     `);
   }
 
+  async searchNamed(query: string, limit: number): Promise<SearchDocumentRow[]> {
+    const normalized = query.normalize('NFKC').toLowerCase()
+      .replace(/(\p{L})(\p{N})/gu, '$1 $2')
+      .replace(/(\p{N})(\p{L})/gu, '$1 $2')
+      .replace(/[^\p{L}\p{N}]+/gu, ' ').trim().split(/ +/)
+      .map((word) => 'мера' === word ? 'mera' : word).join(' ');
+    if (!normalized) return [];
+    const padded = ` ${normalized} `;
+    const allowMeraFamily = !/\bmera +text +[0-9]/.test(normalized);
+
+    return executeSearchQuery<SearchDocumentRow>(this.prisma, Prisma.sql`
+      WITH fresh AS MATERIALIZED (${this.freshProjectionDocuments()}), matched AS (
+        SELECT fresh.*, matches.specificity
+        FROM fresh CROSS JOIN LATERAL (
+          SELECT MAX(length(alias.name)) AS specificity
+          FROM (VALUES (fresh.test_name), (fresh.test_name_en),
+                       (fresh.suite_name), (fresh.suite_name_en)) AS labels(name)
+          CROSS JOIN LATERAL (
+            SELECT replace(' ' || trim(regexp_replace(regexp_replace(regexp_replace(
+              lower(normalize(labels.name, NFKC)), '([[:alpha:]])([[:digit:]])', '\\1 \\2', 'g'),
+              '([[:digit:]])([[:alpha:]])', '\\1 \\2', 'g'),
+              '[^[:alnum:]]+', ' ', 'g')) || ' ', ' мера ', ' mera ') AS name
+          ) AS normalized
+          CROSS JOIN LATERAL (
+            SELECT normalized.name
+            UNION SELECT ' mera ' WHERE ${allowMeraFamily} AND normalized.name LIKE ' mera %'
+          ) AS alias
+          WHERE length(trim(alias.name)) >= 3 AND strpos(${padded}, alias.name) > 0
+            AND (${allowMeraFamily} OR alias.name <> ' mera ')
+        ) AS matches
+        WHERE matches.specificity IS NOT NULL
+      )
+      SELECT "test_id" AS "testId", document, 0::double precision AS "vectorScore",
+        1::double precision AS score, "source_updated_at" AS "sourceUpdatedAt"
+      FROM matched WHERE specificity = (SELECT MAX(specificity) FROM matched)
+      ORDER BY "test_id" LIMIT ${limit}
+    `);
+  }
+
   async searchNaive(query: string, limit: number): Promise<LegacyInterviewerSearchRow[]> {
     const terms = [...new Set(query.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [])]
       .filter((term) => term.length >= 2).slice(0, 32);
@@ -191,7 +230,8 @@ export class BenchmarkSearchRepository {
         SELECT tests."test_id",
           concat_ws(' ', tests."name", tests."name_en", tests."description",
             tests."description_en", suites."name", suites."name_en",
-            suites."description", suites."description_en") AS document,
+            suites."description", suites."description_en",
+            CASE WHEN entries."is_banking" THEN 'Catalog classification: Банковский сет / Banking set' END) AS document,
           tests."snapshot" #>> '{specification,datasetSubsamples,0,id}' AS "datasetId",
           concat_ws(' ',
             tests."snapshot" #>> '{specification,datasetSubsamples,0,name}',
@@ -366,6 +406,7 @@ export class BenchmarkSearchRepository {
       taskType: test.taskType,
       language: test.language,
       difficulty: test.difficulty,
+      isBanking: test.isBanking,
       skills: test.skills,
       abilityTags: test.abilityTags,
       subGroups: test.subGroups,
@@ -390,9 +431,12 @@ export class BenchmarkSearchRepository {
     // suite/taxonomy update when its dependent embedding refresh fails.
     return Prisma.sql`
       SELECT tests."test_id", tests."source_updated_at",
+        tests."name" AS test_name, tests."name_en" AS test_name_en,
+        suites."name" AS suite_name, suites."name_en" AS suite_name_en,
         concat_ws(' ', tests."name", tests."name_en", tests."description",
           tests."description_en", suites."name", suites."name_en",
           suites."description", suites."description_en",
+          CASE WHEN entries."is_banking" THEN 'Catalog classification: Банковский сет / Banking set' END,
           tests."snapshot" #>> '{specification,shortDescription}',
           tests."snapshot" #>> '{specification,taskDescription}',
           tests."snapshot" #>> '{specification,instructions}',

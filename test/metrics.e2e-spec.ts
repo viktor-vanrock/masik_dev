@@ -3,6 +3,7 @@ import { INestApplication } from '@nestjs/common';
 import request from 'supertest';
 import { Role } from '@/common/enums/role.enum';
 import { BenchmarkValidationStatus } from '@/generated/prisma/client';
+import { MetricsService } from '@/metrics/metrics.service';
 import { PrismaService } from '@/prisma/prisma.service';
 import { createAuthCookie, E2E_ORIGIN } from './support/auth';
 import { createE2eApplication } from './support/create-e2e-application';
@@ -11,11 +12,17 @@ describe('Metrics HTTP contract (e2e)', () => {
   let app: INestApplication;
   let prisma: PrismaService;
   let adminCookie: string;
+  let superuserCookie: string;
+  let userCookie: string;
+  let demoCookie: string;
 
   beforeAll(async () => {
     app = await createE2eApplication();
     prisma = app.get(PrismaService);
     adminCookie = await createAuthCookie(app, Role.Admin);
+    superuserCookie = await createAuthCookie(app, Role.SuperUser);
+    userCookie = await createAuthCookie(app, Role.User);
+    demoCookie = await createAuthCookie(app, Role.Demo);
   });
 
   beforeEach(async () => {
@@ -88,6 +95,139 @@ describe('Metrics HTTP contract (e2e)', () => {
       'higher_is_better',
       'lower_is_better',
     ]);
+  });
+
+  describe('administrative MetricResult routes', () => {
+    afterEach(() => jest.restoreAllMocks());
+
+    it.each(['list', 'delete-one', 'delete-all'] as const)(
+      'protects %s with an administrative session, not an API key',
+      async (operation) => {
+        const id = randomUUID();
+        const call = () => {
+          const server = request(app.getHttpServer());
+          if ('list' === operation) {
+            return server.get(`/api/metrics/admin/tests/${id}/results`);
+          }
+          return server.delete('delete-one' === operation
+            ? `/api/metrics/results/${id}`
+            : `/api/metrics/tests/${id}/results`);
+        };
+
+        await call().set('Origin', E2E_ORIGIN).expect(401);
+        await call().set('Origin', E2E_ORIGIN).set('x-api-key', 'not-a-user-session').expect(401);
+        for (const cookie of [userCookie, demoCookie]) {
+          await call().set('Origin', E2E_ORIGIN).set('Cookie', cookie).expect(403);
+        }
+      }
+    );
+
+    it.each(['one', 'all'] as const)('requires trusted Origin before deleting %s', async (scope) => {
+      const id = randomUUID();
+      const path = 'one' === scope
+        ? `/api/metrics/results/${id}`
+        : `/api/metrics/tests/${id}/results`;
+      const service = app.get(MetricsService);
+      const removeOne = jest.spyOn(service, 'deleteMetricResult');
+      const removeAll = jest.spyOn(service, 'deleteMetricResultsByTestId');
+
+      await request(app.getHttpServer()).delete(path).set('Cookie', adminCookie).expect(403);
+      await request(app.getHttpServer()).delete(path)
+        .set('Cookie', superuserCookie).set('Origin', 'https://untrusted.example').expect(403);
+      expect(removeOne).not.toHaveBeenCalled();
+      expect(removeAll).not.toHaveBeenCalled();
+    });
+
+    it('validates UUIDs and list pagination before calling the service', async () => {
+      const service = app.get(MetricsService);
+      const list = jest.spyOn(service, 'findMetricResultsForAdmin');
+      const removeOne = jest.spyOn(service, 'deleteMetricResult');
+      const removeAll = jest.spyOn(service, 'deleteMetricResultsByTestId');
+      await request(app.getHttpServer()).get('/api/metrics/admin/tests/not-a-uuid/results')
+        .set('Cookie', adminCookie).expect(400);
+      await request(app.getHttpServer()).get(`/api/metrics/admin/tests/${randomUUID()}/results`)
+        .query({ page: 0 }).set('Cookie', adminCookie).expect(400);
+      for (const path of ['/api/metrics/results/not-a-uuid', '/api/metrics/tests/not-a-uuid/results']) {
+        await request(app.getHttpServer()).delete(path)
+          .set('Origin', E2E_ORIGIN).set('Cookie', adminCookie).expect(400);
+      }
+      expect(list).not.toHaveBeenCalled();
+      expect(removeOne).not.toHaveBeenCalled();
+      expect(removeAll).not.toHaveBeenCalled();
+    });
+
+    it.each([Role.Admin, Role.SuperUser])('routes both DELETE operations and returns receipts to %s', async (role) => {
+      const cookie = Role.Admin === role ? adminCookie : superuserCookie;
+      const testId = randomUUID();
+      const resultId = randomUUID();
+      const operationId = randomUUID();
+      const service = app.get(MetricsService);
+      const partial = { deletedCount: 1, remainingResults: 1, unlockOperation: null };
+      const complete = {
+        deletedCount: 1,
+        remainingResults: 0,
+        unlockOperation: {
+          operationId, aggregateId: testId, aggregateType: 'test' as const,
+          status: 'queued' as const, statusUrl: `/api/benchmark-operations/${operationId}`,
+        },
+      };
+      const removeOne = jest.spyOn(service, 'deleteMetricResult').mockResolvedValue(partial);
+      const removeAll = jest.spyOn(service, 'deleteMetricResultsByTestId').mockResolvedValue(complete);
+
+      const one = await request(app.getHttpServer()).delete(`/api/metrics/results/${resultId}`)
+        .set('Origin', E2E_ORIGIN).set('Cookie', cookie).expect(200);
+      expect(one.body).toEqual(partial);
+      expect(removeOne).toHaveBeenCalledWith(resultId);
+      expect(removeAll).not.toHaveBeenCalled();
+
+      const all = await request(app.getHttpServer()).delete(`/api/metrics/tests/${testId}/results`)
+        .set('Origin', E2E_ORIGIN).set('Cookie', cookie).expect(200);
+      expect(all.body).toEqual(complete);
+      expect(removeAll).toHaveBeenCalledWith(testId);
+      expect(removeOne).toHaveBeenCalledTimes(1);
+    });
+
+    it('lists unpublished and hidden results only for administrators, with per-Test pagination', async () => {
+      const metric = await createMetric('unpublished-result-score');
+      const suiteId = randomUUID();
+      const testId = randomUUID();
+      const otherTestId = randomUUID();
+      const sourceDate = new Date('2026-09-14T00:00:00.000Z');
+      await prisma.catalogBenchmarkProjection.create({
+        data: {
+          benchmarkId: suiteId, aggregateVersion: 1, name: 'Unpublished Suite', nameEn: 'Unpublished Suite',
+          sourceCreatedAt: sourceDate, sourceUpdatedAt: sourceDate,
+        },
+      });
+      await prisma.catalogTestProjection.createMany({
+        data: [testId, otherTestId].map((id) => ({
+          testId: id, benchmarkId: suiteId, aggregateVersion: 1, snapshot: { id },
+          name: id, nameEn: id, metricIds: [metric.body.id as string],
+          sourceCreatedAt: sourceDate, sourceUpdatedAt: sourceDate,
+        })),
+      });
+      await prisma.model.createMany({ data: [
+        { id: 'admin-results-model', name: 'Admin Results Model' },
+        { id: 'human', name: 'Historical Human Baseline' },
+      ] });
+      const rows = await Promise.all([testId, testId, otherTestId].map((id, index) => prisma.metricResult.create({
+        data: {
+          testId: id, benchmarkId: suiteId, metricId: metric.body.id as string,
+          modelId: 0 === index ? 'human' : 'admin-results-model',
+          value: index + 0.25, obtainedAt: new Date(`2026-01-0${index + 1}T00:00:00.000Z`),
+        },
+      })));
+
+      await request(app.getHttpServer()).get(`/api/metrics/tests/${testId}/results`).expect(404);
+      for (const cookie of [adminCookie, superuserCookie]) {
+        const response = await request(app.getHttpServer()).get(`/api/metrics/admin/tests/${testId}/results`)
+          .query({ page: 2, limit: 1, sortColumn: 'obtainedAt', sortDirection: 'DESC' })
+          .set('Cookie', cookie).expect(200);
+        expect(response.body.total).toBe(2);
+        expect(response.body.data).toHaveLength(1);
+        expect(response.body.data[0]).toMatchObject({ id: rows[0].id, testId, modelId: 'human', value: '0.25' });
+      }
+    });
   });
 
   it('validates lookup references and numeric ranges before creating a Metric', async () => {
@@ -340,8 +480,11 @@ describe('Metrics HTTP contract (e2e)', () => {
         name: 'Original Model',
         provider: 'Original Provider',
         isOpenSource: false,
+        architecture: 'text-diffusion',
       })
       .expect(201);
+    expect(await prisma.model.findUniqueOrThrow({ where: { id: 'model-stable-id' } }))
+      .toMatchObject({ architecture: 'text-diffusion' });
     await request(app.getHttpServer())
       .post('/api/metrics/models')
       .set('Origin', E2E_ORIGIN)
@@ -363,6 +506,7 @@ describe('Metrics HTTP contract (e2e)', () => {
         name: 'Renamed Model',
         provider: 'New Provider',
         isOpenSource: true,
+        architecture: 'text-diffusion',
       }),
     ]);
     expect(await prisma.model.count()).toBe(1);

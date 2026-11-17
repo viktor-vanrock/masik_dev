@@ -1,0 +1,84 @@
+Начальная разметка банковской категории, 13 ноября 2026
+
+Подтверждённое правило Романа: отметить банковскими все Tests существующего
+банковского набора. Это начальная разметка isBanking, не перенос Tests и не
+постоянное наследование признака от Suite.
+
+Какой именно набор
+  В локальном bootstrap JSON есть BBAC — Benchmark of Business Agentic
+  Capabilities (Банковская корзина), 5 Tests: Function Choice/Calling,
+  MultiStep Function Choice, Правильность последовательности действий,
+  Тест на удержание контекста, Устойчивость к формулировкам.
+  Он не подтверждён как нужный нынешний DEV-набор. В BUG-034 банковский сет
+  содержит задачу юридического диалога, которой в этих пяти Tests нет.
+  Bootstrap содержит только 40 Tests, тогда как DEV при разборе имел 268/62.
+  Старый output/playwright/fix2-repair-dry-run.json — локальный seed 12 ноября:
+  BBAC UUID 5b97794c-b79a-42c4-981c-3beb1c3b3bf1 с локально созданными данными.
+  Не использовать этот UUID как DEV identity. Реальный UUID существующего
+  банковского DEV-набора в доступных локальных снимках не найден.
+
+Безопасный порядок
+  1. После выкладки нового Back и migration isBanking получить UUID нужного
+     существующего набора из GET /api/benchmarks?page=1&limit=100 (все страницы)
+     или ссылки набора. Подтверждённое название/UUID сверить с владельцем,
+     если в DEV несколько кандидатов. Самостоятельно выбирать BBAC нельзя.
+  2. CATALOG_QA_COOKIE — действующая Admin/SuperUser cookie из безопасного
+     локального окружения. CATALOG_QA_URL — точный DEV /api или loopback /api;
+     CATALOG_QA_ORIGIN — доверенный frontend Origin (при необходимости).
+     Скрипт не принимает URL с credentials и не записывает cookie в отчёт.
+  3. Выполнить dry-run (он используется по умолчанию):
+
+     CATALOG_QA_REPORT=/private/tmp/banking-dry-run.json node scripts/mark-banking-suite.cjs --suite "$BANKING_SUITE_ID"
+
+     Проверить suite.id/name и весь before.tests, plan.mark/alreadyMarked,
+     blocked. Пагинация management Test загружается полностью; неизвестный
+     isBanking (старый API), отсутствующий CatalogEntry блокируют пакет.
+  4. Для apply назначить новый путь отчёта, сохранить прежний dry-run:
+
+     CATALOG_QA_REPORT=/private/tmp/banking-apply.json node scripts/mark-banking-suite.cjs --suite "$BANKING_SUITE_ID" --apply
+
+     Скрипт заново снимает состояние и до первой записи проверяет стабильность
+     полного состава и значений isBanking. Изменения выполняются только через
+     PATCH /api/catalog/entries/{testId}/classification с {"isBanking":true}.
+     Измеренная спецификация и owner lock не меняются; frozen Tests разрешены
+     этим редакционным API. Записи других наборов не затрагиваются, уже true
+     пропускаются. Ни один новый набор или Test не создаётся.
+  5. После каждого PATCH проверяются ответ и GET management readback: кроме
+     isBanking материал должен остаться прежним. Финальная полная инвентаризация
+     подтверждает все исходные IDs/parent Suite и true для каждого Test.
+
+Отчёт и ошибки
+  Снимок before и журнал создаются с mode 0600, существующий файл не заменяется.
+  Запись pending сохраняется до PATCH, written — после ответа, verified — после
+  readback. При сетевом сбое pending означает неопределённый исход: проверить
+  GET перед повтором. Свежий запуск идемпотентно пропускает уже true.
+  Это последовательные API операции, а не транзакция всего Suite. Archival или
+  конкурентное изменение после preflight могут остановить пакет частично; журнал
+  показывает точное место. Автоматического rollback нет, он мог бы затереть
+  независимую редакторскую правку. Обратное изменение — тот же classification
+  PATCH с false только для точных IDs после проверки снимка.
+  При отсутствии CatalogEntry требуются обычная публикация/разбор текущей записи,
+  а не обход API. Публичные фильтры показывают только published/неархивные Tests.
+
+Почему отдельный узкий CLI
+  Старый repair-qa-catalog исправляет измеренную спецификацию, блокирует frozen
+  Test и ожидает Kafka owner receipts. Разметка isBanking — синхронный Catalog
+  PATCH, разрешённый при MetricResults. Смешивание двух политик могло бы ошибочно
+  блокировать редакционную разметку или ослабить старую защиту спецификации.
+  Новый CLI использует тот же формат session/Origin/URL allowlist/snapshot,
+  без общего framework и без изменения существующего repair поведения.
+
+Отдельно: что означает «у них не будет собственных наборов»
+  Сейчас owner BenchmarkTest.suiteId обязателен и ссылается на BenchmarkSuite;
+  Prisma relation onDelete=Restrict. Создать Test без реального родителя нельзя.
+  Catalog тоже ожидает parent UUID, а improvement сохраняет исходный suiteId.
+  Признак isBanking не отменяет эту связь и не переносит Tests в новые наборы.
+  Визуальная плоская категория может собрать все isBanking=true Tests из разных
+  реальных Suites и показать их общим списком, сохранив parent внутри модели.
+  Не созданы «служебные» или выдуманные Suite. Если требуются самостоятельные
+  Tests вообще без родителя, это отдельное изменение owner contract/schema,
+  импорта, фильтров и improvement, которого текущий флаг не реализует.
+
+Проверка: node --test scripts/mark-banking-suite.test.cjs (7 PASS).
+DEV не читался/не менялся этим скриптом при разработке; фактический DEV UUID
+должен быть указан до применения. Локальные bootstrap names — лишь кандидаты.

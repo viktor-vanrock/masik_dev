@@ -33,11 +33,12 @@ describe('Search SQL deadlines (PostgreSQL e2e)', () => {
     await app.close();
   });
 
-  it.each(['hybrid', 'text fallback', 'legacy'] as const)(
+  it.each(['hybrid', 'text fallback', 'legacy', 'named'] as const)(
     'cancels a blocked %s query on PostgreSQL and recovers after the lock is released', async (path) => {
       await blocker.query('BEGIN');
       await blocker.query('LOCK TABLE catalog_test_projections IN ACCESS EXCLUSIVE MODE');
       const run = () => {
+        if ('named' === path) return repository.searchNamed('timeoutfixture', 20);
         if ('text fallback' === path) return repository.searchText('timeoutfixture', 20);
         if ('legacy' === path) return repository.searchNaive('timeoutfixture', 20);
         return repository.search({ query: 'timeoutfixture', embedding: [1, 0],

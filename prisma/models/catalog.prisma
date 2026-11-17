@@ -218,6 +218,7 @@ model CatalogEntry {
   sourceConversationId String?       @unique @map("source_conversation_id") @db.Uuid
   sourceConversation   Conversation? @relation("CatalogEntrySourceConversation", fields: [sourceConversationId], references: [id], onDelete: SetNull)
 
+  isBanking       Boolean                   @default(false) @map("is_banking")
   status          BenchmarkValidationStatus @default(validation)
   rejectionReason String?                   @map("rejection_reason") @db.Text
 

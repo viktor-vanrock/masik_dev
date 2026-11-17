@@ -9,8 +9,8 @@ import { compare } from 'bcrypt';
 import { StringValue } from 'ms';
 import { Role } from '@/common/enums/role.enum';
 import { RequestUser } from '@/common/types/request.type';
-import { CreateUserDto } from '@/users/dto/createUserDto.dto';
 import { UsersService } from '@/users/users.service';
+import { RegisterDto } from './dto/registerDto.dto';
 import { JwtPayload } from './types';
 
 @Injectable()
@@ -64,12 +64,12 @@ export class AuthService {
     };
   }
 
-  async register(dto: CreateUserDto): Promise<string> {
+  async register(dto: RegisterDto): Promise<string> {
     this.logger.debug(
       `Registering new user username="${dto.username}"`
     );
 
-    const newUser = await this.usersService.createUser(dto);
+    const newUser = await this.usersService.createUser({ ...dto, role: Role.User });
 
     return this.login({
       id: newUser.id,

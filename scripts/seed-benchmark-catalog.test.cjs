@@ -111,3 +111,16 @@ test('invalid source links fail preflight DTO validation', () => {
     /Invalid Test/
   );
 });
+
+
+test('explicit banking columns retain true and false; missing values leave Catalog metadata unchanged', () => {
+  const original = source.BenchmarkTest[0];
+  assert.equal(mapTest(original, suiteId, maps).isBanking, undefined);
+  for (const isBanking of [true, false]) {
+    assert.equal(mapTest({ ...original, isBanking }, suiteId, maps).isBanking, isBanking);
+  }
+  assert.equal(mapTest({ ...original, isBanking: null }, suiteId, maps).isBanking, undefined);
+  for (const isBanking of ['true', 'false', 1, 0]) {
+    assert.throws(() => mapTest({ ...original, isBanking }, suiteId, maps), /Invalid Test/);
+  }
+});

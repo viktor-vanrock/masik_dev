@@ -17,10 +17,12 @@ import embeddingConfig from '@/configs/embedding.config';
 import kafkaConfig from '@/configs/kafka.config';
 import recommendationConfig from '@/configs/recommendation.config';
 import vaultConfig from '@/configs/vault.config';
+import { ContactRequestsModule } from '@/contact-requests/contact-requests.module';
 import { ConversationsModule } from '@/conversations/conversations.module';
 import { GenerationModule } from '@/generation/generation.module';
 import { HealthModule } from '@/health/health.module';
 import { HypothesesModule } from '@/hypotheses/hypotheses.module';
+import { LeaderboardBoardsModule } from '@/leaderboard-boards/leaderboard-boards.module';
 import { MetricsModule } from '@/metrics/metrics.module';
 import { PrismaModule } from '@/prisma/prisma.module';
 import { UsersModule } from '@/users/users.module';
@@ -53,7 +55,9 @@ import { ExternalApiModule } from './external-api/external-api.module';
     ExternalApiModule,
     HypothesesModule,
     HealthModule,
+    LeaderboardBoardsModule,
     ConversationsModule,
+    ContactRequestsModule,
     GenerationModule,
   ],
   controllers: [AppController],

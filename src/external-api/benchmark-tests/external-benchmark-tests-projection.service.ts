@@ -6,6 +6,7 @@ import {
 import { BenchmarkTestReadScope } from '@/catalog/benchmark-test/benchmark-test-read-scope';
 import { BenchmarkType } from '@/catalog/benchmark-test/types';
 import { CatalogTestProjectionHydrator } from '@/catalog/projection/catalog-test-projection-hydrator.service';
+import { abilityTagAliases } from '@/catalog/settings/taxonomy-labels';
 import { SortDirection } from '@/common/enums/sortDirection.enum';
 import { BenchmarkValidationStatus, Prisma } from '@/generated/prisma/client';
 import { PrismaService } from '@/prisma/prisma.service';
@@ -121,6 +122,7 @@ export class ExternalBenchmarkTestsProjectionService {
         return this.dictionaryValues('taxonomy_modalities');
       case ExternalBenchmarkTestField.ValidationStatus:
         return [BenchmarkValidationStatus.published];
+      case ExternalBenchmarkTestField.IsBanking:
       case ExternalBenchmarkTestField.IsGenerated:
         return [false, true];
       case ExternalBenchmarkTestField.Skills:
@@ -241,6 +243,9 @@ export class ExternalBenchmarkTestsProjectionService {
       `);
     }
 
+    if (filters.isBanking !== undefined && filters.isBanking !== null) {
+      clauses.push(Prisma.sql`ce."is_banking" = ${filters.isBanking}`);
+    }
     this.addTextArrayOverlap(clauses, 'skills', filters.skills);
     this.addTextArrayOverlap(clauses, 'ability_tags', filters.abilityTags);
     this.addDictionaryArrayNames(
@@ -445,6 +450,7 @@ export class ExternalBenchmarkTestsProjectionService {
         description: suite.description ?? undefined,
         descriptionEn: suite.descriptionEn ?? undefined,
       },
+      isBanking: test.isBanking,
       name: test.name,
       nameEn: test.nameEn,
       description: test.description,
@@ -455,6 +461,7 @@ export class ExternalBenchmarkTestsProjectionService {
       language: test.language?.name,
       difficulty: test.difficulty?.name,
       sizeInSamples: test.sizeInSamples,
+      sizeDescription: test.sizeDescription,
       medianSampleSizeWords: test.medianSampleSizeWords,
       validationStatus: test.validationStatus,
       taxonomy: {
@@ -500,7 +507,7 @@ export class ExternalBenchmarkTestsProjectionService {
     clauses.push(Prisma.sql`EXISTS (
       SELECT 1 FROM ${Prisma.raw(`"${table}"`)} dictionary
       WHERE dictionary."id" = ${Prisma.raw(projectionColumn)}
-        AND dictionary."name" ILIKE ${search}
+        AND (dictionary."name" ILIKE ${search} OR dictionary."name_en" ILIKE ${search})
     )`);
   }
 
@@ -514,7 +521,8 @@ export class ExternalBenchmarkTestsProjectionService {
     clauses.push(Prisma.sql`EXISTS (
       SELECT 1 FROM ${Prisma.raw(`"${table}"`)} dictionary
       WHERE dictionary."id" = ANY(${Prisma.raw(`p."${projectionColumn}"`)})
-        AND dictionary."name" IN (${Prisma.join(values)})
+        AND (lower(dictionary."name") IN (${Prisma.join(values.map((value) => value.trim().toLowerCase()))})
+          OR lower(dictionary."name_en") IN (${Prisma.join(values.map((value) => value.trim().toLowerCase()))}))
     )`);
   }
 
@@ -524,6 +532,13 @@ export class ExternalBenchmarkTestsProjectionService {
     values: string[] | undefined
   ): void {
     if (!values?.length) return;
+    if ('ability_tags' === column) {
+      clauses.push(Prisma.sql`EXISTS (
+        SELECT 1 FROM unnest(p."ability_tags") tag
+        WHERE lower(btrim(tag)) IN (${Prisma.join(abilityTagAliases(values).map((value) => value.trim().toLowerCase()))})
+      )`);
+      return;
+    }
     clauses.push(
       Prisma.sql`${Prisma.raw(`p."${column}"`)} && ARRAY[${Prisma.join(values)}]::VARCHAR(255)[]`
     );

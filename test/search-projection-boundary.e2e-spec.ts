@@ -82,6 +82,67 @@ describe('Search benchmark-service projection boundary (e2e)', () => {
     });
   });
 
+  it('finds named suites and tests before embeddings, including MERA aliases and version spacing', async () => {
+    await applySuite(suiteId, 'MERA Text 2.0');
+    await applySuite(otherSuiteId, 'MERA');
+    await applyTest(testSnapshot(testId, suiteId, 'IFEval'));
+    await applyTest(testSnapshot(otherTestId, suiteId, 'RuMMLU'));
+    await applyTest(testSnapshot(validationTestId, otherSuiteId, 'Math500'));
+    await prisma.catalogEntry.createMany({ data: [testId, otherTestId, validationTestId]
+      .map((id) => ({ testId: id, status: BenchmarkValidationStatus.published })) });
+    const embed = jest.spyOn(embeddings, 'embedQuery').mockRejectedValue(new Error('provider unavailable'));
+
+    for (const query of ['Найди существующий MERA Text2.0, не создавай новый',
+      'мера text 2.0', 'MERA-Text 2 . 0', 'ＭＥＲＡ Ｔｅｘｔ２．０']) {
+      const result = await search.searchForInterviewerAgent(query, 5);
+      expect(result.retrieval_version).toBe('postgres-name-v1');
+      expect(result.candidates.map((candidate) => candidate.benchmark_id)).toEqual([testId, otherTestId]);
+      expect(result.candidates[0].benchmark_description).toContain('MERA Text 2.0');
+      expect(result.candidates[0].source_updated_at).toBe('2026-09-12T09:00:00.000Z');
+    }
+    expect((await repository.searchNamed('Найти хочу бенчмарк мера', 5)).map((row) => row.testId))
+      .toEqual([testId, otherTestId, validationTestId]);
+    expect((await repository.searchNamed('Найди IFEval', 1)).map((row) => row.testId)).toEqual([testId]);
+    expect((await repository.searchNamed('MERA Text2.0', 1)).map((row) => row.testId)).toEqual([testId]);
+    expect(embed).not.toHaveBeenCalled();
+    await expect(prisma.benchmarkSearchDocument.count()).resolves.toBe(0);
+  });
+
+  it('uses current bilingual names and does not match substrings or a missing MERA version', async () => {
+    await applySuite(suiteId, 'MERA Text 2.0');
+    await applySuite(otherSuiteId, 'MERA');
+    await applyTest(testSnapshot(testId, suiteId, 'Следование инструкциям'));
+    await applyTest(testSnapshot(otherTestId, otherSuiteId, 'Math500'));
+    await prisma.catalogEntry.createMany({ data: [testId, otherTestId]
+      .map((id) => ({ testId: id, status: BenchmarkValidationStatus.published })) });
+    await prisma.catalogTestProjection.update({ where: { testId }, data: { nameEn: 'IFEval' } });
+    expect((await repository.searchNamed('Find IFEval', 5)).map((row) => row.testId)).toEqual([testId]);
+    for (const query of ['camera', 'MERAM', 'MERA Text3.0', '% _']) {
+      expect(await repository.searchNamed(query, 5)).toEqual([]);
+    }
+    await prisma.catalogBenchmarkProjection.update({ where: { benchmarkId: suiteId },
+      data: { name: 'MERA Text 2.1', nameEn: 'MERA Text 2.1' } });
+    expect(await repository.searchNamed('MERA Text2.0', 5)).toEqual([]);
+    expect((await repository.searchNamed('MERA Text2.1', 5)).map((row) => row.testId)).toEqual([testId]);
+  });
+
+  it('preserves Unicode names instead of turning tau squared Bench into a generic bench match', async () => {
+    await applySuite(suiteId, 'Unicode benchmarks');
+    await applyTest(testSnapshot(testId, suiteId, 'τ²-Bench'));
+    await applyTest(testSnapshot(otherTestId, suiteId, '漢字理解'));
+    await applyTest(testSnapshot(validationTestId, suiteId, 'Résumé Evaluation'));
+    await prisma.catalogEntry.createMany({ data: [testId, otherTestId, validationTestId]
+      .map((id) => ({ testId: id, status: BenchmarkValidationStatus.published })) });
+
+    expect(await repository.searchNamed('Найди новый bench', 5)).toEqual([]);
+    for (const query of ['Найди τ²-Bench', 'Find τ2 Bench']) {
+      expect((await repository.searchNamed(query, 5)).map((row) => row.testId)).toEqual([testId]);
+    }
+    expect((await repository.searchNamed('Найди 漢字理解', 5)).map((row) => row.testId)).toEqual([otherTestId]);
+    expect((await repository.searchNamed('Find Résumé Evaluation', 5)).map((row) => row.testId))
+      .toEqual([validationTestId]);
+  });
+
   it('fuses 1024-dimensional semantic and lexical ranks deterministically', async () => {
     await seedPublishedTest();
     for (const id of [otherTestId, validationTestId, hiddenParentTestId]) {
@@ -231,6 +292,35 @@ describe('Search benchmark-service projection boundary (e2e)', () => {
     }
   });
 
+  it('uses the current explicit banking classification in native, hybrid and legacy search despite a failed embedding refresh', async () => {
+    await seedPublishedTest();
+    await search.indexBenchmark(testId);
+    jest.spyOn(embeddings, 'embedDocument').mockRejectedValue(new Error('embedding refresh failed'));
+    jest.spyOn(embeddings, 'embedQuery').mockRejectedValue(new Error('embedding provider unavailable'));
+    const queries = ['банковский сет', 'banking set'];
+    for (const query of queries) expect((await search.retrieve(query)).candidates).toEqual([]);
+    await prisma.catalogEntry.update({ where: { testId }, data: { isBanking: true } });
+    await expect(search.indexBenchmark(testId)).rejects.toThrow('embedding refresh failed');
+    for (const query of queries) {
+      const result = await search.retrieve(query);
+      expect(result.fallbackReason).toBe('embedding_failed');
+      expect(result.candidates.map(candidate => candidate.testId)).toEqual([testId]);
+      expect(result.candidates[0].document).toContain('Catalog classification: Банковский сет / Banking set');
+      const hybrid = await repository.search({ query, embedding: vector1024(1, 0), embeddingSpecId: hybridSpec, limit: 20 });
+      expect(hybrid.map(candidate => candidate.testId)).toEqual([testId]);
+      expect(hybrid[0].document).toBe(result.candidates[0].document);
+      expect((await search.searchForLegacyInterviewer(query, 1)).candidates).toEqual([
+        expect.objectContaining({ benchmark_id: testId, benchmark_description: expect.stringContaining('Банковский сет / Banking set') }),
+      ]);
+    }
+    await prisma.catalogEntry.update({ where: { testId }, data: { isBanking: false } });
+    for (const query of queries) {
+      expect((await search.retrieve(query)).candidates).toEqual([]);
+      expect((await search.searchForLegacyInterviewer(query, 1)).candidates).toEqual([]);
+    }
+    expect((await search.retrieve('remote')).candidates[0].document).not.toContain('Catalog classification:');
+  });
+
   it('searches current descriptions, skills, taxonomy and subsamples without embeddings', async () => {
     await prisma.dictMacroGroup.create({ data: { id: taxonomyId,
       name: 'Юриспруденция', nameEn: 'Jurisprudence' } });
@@ -285,6 +375,7 @@ describe('Search benchmark-service projection boundary (e2e)', () => {
       expect(await repository.search({ query: 'remote', embedding: vector1024(1, 0),
         embeddingSpecId: hybridSpec, limit: 20 })).toEqual([]);
       expect(await repository.searchText('remote', 20)).toEqual([]);
+      expect(await repository.searchNamed('Remote Search Test', 20)).toEqual([]);
       await clearFixtures();
     }
   });

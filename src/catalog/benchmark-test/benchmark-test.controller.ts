@@ -13,6 +13,7 @@ import {
   Res,
 } from '@nestjs/common';
 import {
+  ApiBody,
   ApiBadRequestResponse,
   ApiAcceptedResponse,
   ApiConflictResponse,
@@ -36,6 +37,7 @@ import { Roles } from '@/common/decorators/role.decorator';
 import { Role } from '@/common/enums/role.enum';
 import { BenchmarkTestService } from './benchmark-test.service';
 import { BenchmarkTestQueryDto } from './dto/benchmarkTestQuery.dto';
+import { BENCHMARK_TEST_CREATE_EXAMPLE } from './dto/create-benchmark-test.example';
 import { CreateBenchmarkTestDto } from './dto/createBenchmarkTest.dto';
 import { UpdateBenchmarkTestDto } from './dto/updateBenchmarkTest.dto';
 import type { Response } from 'express';
@@ -124,6 +126,7 @@ export class BenchmarkTestController {
       'Creates BenchmarkTest card with taxonomy, links, examples, dataset subsamples and metric definitions. `suiteId` (Benchmark uuid) is required — must reference an existing non-deleted Benchmark suite.',
   })
   @ApiCreatedResponse({ description: 'BenchmarkTest created' })
+  @ApiBody({ type: CreateBenchmarkTestDto, examples: { support: { summary: 'Support Test; replace suiteId, metrics and optional taxonomy UUIDs', value: BENCHMARK_TEST_CREATE_EXAMPLE } } })
   @ApiAcceptedResponse({
     description: 'Test create command queued in remote write mode',
     type: BenchmarkCommandReceiptDto,
@@ -150,7 +153,7 @@ export class BenchmarkTestController {
   @ApiOperation({
     summary: 'Update benchmark test',
     description:
-      'Updates BenchmarkTest and replaces array-like relations: skills, domains, metrics, examples, links and dataset subsamples. Send an existing DatasetSubsample `id` to preserve its identity; omitted ids create new subsamples and missing existing ids are removed. Optional `suiteId` can be sent to move the test to a different Benchmark suite (must exist and not be soft-deleted).',
+      'Updates any valid BenchmarkTest specification fields, including after MetricResults, retaining Test UUID and existing results. Supplied arrays replace existing values. Send an existing DatasetSubsample `id` to preserve identity; omit id for a new part. Optional `suiteId` moves the Test to an active Benchmark suite. Validation, role and version checks remain; the first-result lock still prevents deletion. See docs/metadata-corrections.md.',
   })
   @ApiOkResponse({ description: 'BenchmarkTest updated' })
   @ApiAcceptedResponse({

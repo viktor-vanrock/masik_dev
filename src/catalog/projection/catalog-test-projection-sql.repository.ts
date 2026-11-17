@@ -9,6 +9,7 @@ import {
 } from '../benchmark-test/dto/benchmarkTestQuery.dto';
 import { CatalogSubmissionQueryDto } from '../catalog-entry/dto/catalog-submission-query.dto';
 import { CatalogQueryDto } from '../catalog-view/dto/catalogQuery.dto';
+import { abilityTagAliases } from '../settings/taxonomy-labels';
 
 type ProjectionIdRow = { testId: string };
 type CountRow = { count: number };
@@ -42,7 +43,7 @@ export class CatalogTestProjectionSqlRepository {
     const visibilityJoin =
       BenchmarkTestReadScope.Public === scope
         ? Prisma.sql`INNER JOIN "catalog_entries" ce ON ce."test_id" = p."test_id"`
-        : Prisma.empty;
+        : Prisma.sql`LEFT JOIN "catalog_entries" ce ON ce."test_id" = p."test_id"`;
     const page = query.page ?? 1;
     const limit = query.limit ?? 1000;
     const skip = (page - 1) * limit;
@@ -203,6 +204,8 @@ export class CatalogTestProjectionSqlRepository {
       AND b."name_en" IS NOT NULL
       AND b."source_created_at" IS NOT NULL
     `;
+    const suiteSort = BenchmarkSortColumn.Name === query.sortColumn ? Prisma.sql`"name"` : Prisma.sql`"sourceCreatedAt"`;
+    const direction = SortDirection.Asc === query.sortDirection ? Prisma.sql`ASC` : Prisma.sql`DESC`;
 
     const [suites, counts] = await this.prisma.$transaction([
       this.prisma.$queryRaw<ProjectionGroupSuite[]>(Prisma.sql`
@@ -241,7 +244,7 @@ export class CatalogTestProjectionSqlRepository {
           "matchedTestsCount"
         FROM candidates
         WHERE "matchedTestsCount" > 0
-        ORDER BY "sourceCreatedAt" DESC, "id" ASC
+        ORDER BY ${suiteSort} ${direction}, "id" ASC
         OFFSET ${skip}
         LIMIT ${limit}
       `),
@@ -273,9 +276,11 @@ export class CatalogTestProjectionSqlRepository {
       INNER JOIN "catalog_benchmark_projections" b
         ON b."benchmark_id" = p."benchmark_id"
       INNER JOIN "catalog_entries" ce ON ce."test_id" = p."test_id"
+      LEFT JOIN "taxonomy_difficulties" difficulty ON difficulty."id" = p."difficulty_id"
+      LEFT JOIN "taxonomy_languages" language ON language."id" = p."language_id"
       WHERE p."benchmark_id" IN (${Prisma.join(suiteIds)})
         AND ${matchedTestsWhere}
-      ORDER BY p."source_created_at" DESC, p."test_id" ASC
+      ORDER BY ${this.buildOrderBy(query)}
     `);
     return rows.map(({ testId }) => testId);
   }
@@ -324,6 +329,9 @@ export class CatalogTestProjectionSqlRepository {
         Prisma.sql`ce."archived_at" IS NULL`
       );
     }
+    if (query.isBanking !== undefined) {
+      clauses.push(Prisma.sql`COALESCE(ce."is_banking", false) = ${query.isBanking}`);
+    }
     if (testId) clauses.push(Prisma.sql`p."test_id" = ${testId}`);
     this.addScalarFilter(clauses, 'p."benchmark_id"', query.suiteIds);
     this.addScalarFilter(clauses, 'p."macro_group_id"', query.macroGroupIds);
@@ -351,12 +359,12 @@ export class CatalogTestProjectionSqlRepository {
       query.capabilityIds,
       'UUID'
     );
-    this.addArrayFilter(
-      clauses,
-      'p."ability_tags"',
-      query.abilityTags,
-      'VARCHAR(255)'
-    );
+    if (query.abilityTags?.length) {
+      clauses.push(Prisma.sql`EXISTS (
+        SELECT 1 FROM unnest(p."ability_tags") tag
+        WHERE lower(btrim(tag)) IN (${Prisma.join(abilityTagAliases(query.abilityTags).map((value) => value.trim().toLowerCase()))})
+      )`);
+    }
     this.addArrayFilter(clauses, 'p."skills"', query.skills, 'VARCHAR(255)');
 
     if (query.sizeMin !== undefined) {

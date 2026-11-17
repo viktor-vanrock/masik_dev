@@ -11,6 +11,7 @@ import {
 import { CreateMetricDefinitionDto } from '../dto/create-metric-definition.dto';
 import { CreateMetricResultDto } from '../dto/create-metric-result.dto';
 import { CreateModelDto } from '../dto/create-model.dto';
+import { DeleteMetricResultsResponseDto } from '../dto/delete-metric-results-response.dto';
 import { UpdateMetricDefinitionDto } from '../dto/update-metric-definition.dto';
 
 export type MetricUsage = {
@@ -63,6 +64,10 @@ export abstract class IMetricsRepository {
   ): Promise<MetricResult>;
 
   abstract isPublishedTest(testId: string): Promise<boolean>;
+
+  abstract deleteMetricResult(id: string): Promise<DeleteMetricResultsResponseDto>;
+
+  abstract deleteMetricResultsByTestId(testId: string): Promise<DeleteMetricResultsResponseDto>;
 
   abstract findMetricResultsByTestId(
     testId: string,

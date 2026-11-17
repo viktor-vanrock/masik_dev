@@ -10,15 +10,21 @@ import type { Socket } from 'socket.io';
 
 type TestableGateway = {
   bindSocket(client: Socket, conversationId: string): void;
+  subscribers: Map<string, Map<string, Socket>>;
+  pushAgentMessage(client: Socket, payload: unknown): void;
+  emitToSubscribers(client: Socket, conversationId: string, event: WsEvent, payload: unknown): Promise<void>;
+  deliveries: Map<string, Promise<void>>;
 };
 
 describe('ConversationsGateway socket ownership', () => {
   const closeSession = jest.fn();
-  const service = { closeSession } as unknown as ConversationsService;
+  const currentOwnerId = jest.fn().mockResolvedValue('owner');
+  const service = { closeSession, currentOwnerId } as unknown as ConversationsService;
   let gateway: ConversationsGateway;
 
   beforeEach(() => {
     jest.clearAllMocks();
+    currentOwnerId.mockResolvedValue('owner');
     gateway = new ConversationsGateway(
       service,
       {} as RecommendationsService,
@@ -26,7 +32,7 @@ describe('ConversationsGateway socket ownership', () => {
     );
   });
 
-  it('releases the old Interviewer session when one socket switches chats', () => {
+  it('keeps Interviewer work alive when one socket switches chats or disconnects', () => {
     const client = socket('socket-1');
     const testable = gateway as unknown as TestableGateway;
     testable.bindSocket(client, 'conversation-1');
@@ -34,10 +40,7 @@ describe('ConversationsGateway socket ownership', () => {
     testable.bindSocket(client, 'conversation-2');
     gateway.handleDisconnect(client);
 
-    expect(closeSession.mock.calls.map(([id]) => id)).toEqual([
-      'conversation-1',
-      'conversation-2',
-    ]);
+    expect(closeSession).not.toHaveBeenCalled();
   });
 
   it('does not let a stale replaced socket close the current session', () => {
@@ -51,8 +54,88 @@ describe('ConversationsGateway socket ownership', () => {
     expect(closeSession).not.toHaveBeenCalled();
 
     gateway.handleDisconnect(current);
-    expect(closeSession).toHaveBeenCalledTimes(1);
-    expect(closeSession).toHaveBeenCalledWith('conversation-1');
+    expect(closeSession).not.toHaveBeenCalled();
+  });
+
+  it('bounds subscriptions to the current chat and retains delivery to another active tab', async () => {
+    const first = socket('first');
+    const second = socket('second');
+    const firstEmit = jest.fn();
+    const secondEmit = jest.fn();
+    Object.assign(first, { emit: firstEmit });
+    Object.assign(second, { emit: secondEmit });
+    const testable = gateway as unknown as TestableGateway;
+    testable.bindSocket(first, 'chat-a');
+    testable.bindSocket(second, 'chat-a');
+    testable.bindSocket(first, 'chat-b');
+    expect([...testable.subscribers.get('chat-a')!.keys()]).toEqual(['second']);
+    gateway.handleDisconnect(first);
+    Object.assign(first, { connected: false });
+    expect(testable.subscribers.has('chat-b')).toBe(false);
+    const payload = { type: 'message', conversationId: 'chat-a', content: { kind: 'text', label: 'Ответ' } };
+    testable.pushAgentMessage(first, payload);
+    await new Promise(setImmediate);
+    expect(secondEmit).toHaveBeenCalledWith(WsEvent.AgentMessage, payload);
+    expect(firstEmit).not.toHaveBeenCalled();
+    gateway.handleDisconnect(second);
+    expect(testable.subscribers.size).toBe(0);
+    expect(closeSession).not.toHaveBeenCalled();
+  });
+
+  it('sends ephemeral progress on its dedicated event instead of creating a chat bubble', async () => {
+    const emit = jest.fn();
+    const client = Object.assign(socket('first'), { emit });
+    const testable = gateway as unknown as TestableGateway;
+    testable.bindSocket(client, 'chat-a');
+    testable.pushAgentMessage(client, { type: 'progress', isFinal: false, conversationId: 'chat-a',
+      requestId: 'request', attempt: 2, content: { message: 'Ищу подходящие тесты' } });
+    await new Promise(setImmediate);
+    expect(emit).toHaveBeenCalledTimes(1);
+    expect(emit).toHaveBeenCalledWith(WsEvent.AgentProgress, {
+      conversationId: 'chat-a', requestId: 'request', attempt: 2, message: 'Ищу подходящие тесты',
+    });
+  });
+
+  it('preserves the intermediate turn marker when mapping recommendation cards', async () => {
+    const emit = jest.fn();
+    const client = Object.assign(socket('first'), { emit });
+    const testable = gateway as unknown as TestableGateway;
+    testable.bindSocket(client, 'chat-a');
+    testable.pushAgentMessage(client, { type: 'recommendations', isFinal: false, id: 'card', conversationId: 'chat-a',
+      turnComplete: false, requestId: 'user-turn', attempt: 1,
+      content: { kind: 'recommendations', label: 'Подходящие тесты', benchmarks: [] }, recommendations: [] });
+    await new Promise(setImmediate);
+    expect(emit).toHaveBeenCalledWith(WsEvent.RecommendationResult, expect.objectContaining({
+      requestId: 'card', turnComplete: false, conversationId: 'chat-a',
+    }));
+  });
+
+  it('preserves frame order during owner lookups and removes settled delivery queues', async () => {
+    let release!: (value: string) => void;
+    currentOwnerId.mockImplementationOnce(() => new Promise<string>(resolve => { release = resolve; }));
+    const emit = jest.fn();
+    const client = Object.assign(socket('first'), { emit });
+    const testable = gateway as unknown as TestableGateway;
+    const first = testable.emitToSubscribers(client, 'chat-a', WsEvent.AgentMessage, { sequence: 1 });
+    const second = testable.emitToSubscribers(client, 'chat-a', WsEvent.ResponseState, { sequence: 2 });
+    await new Promise(setImmediate);
+    expect(currentOwnerId).toHaveBeenCalledTimes(1);
+    expect(emit).not.toHaveBeenCalled();
+    release('owner');
+    await Promise.all([first, second]);
+    expect(emit.mock.calls.map(call => call[1])).toEqual([{ sequence: 1 }, { sequence: 2 }]);
+    expect(testable.deliveries.size).toBe(0);
+  });
+
+  it('drops delivery when the owner lookup fails and permits the next frame', async () => {
+    currentOwnerId.mockRejectedValueOnce(new Error('database unavailable'));
+    const emit = jest.fn();
+    const client = Object.assign(socket('first'), { emit });
+    const testable = gateway as unknown as TestableGateway;
+    await testable.emitToSubscribers(client, 'chat-a', WsEvent.AgentMessage, { sequence: 1 });
+    await testable.emitToSubscribers(client, 'chat-a', WsEvent.AgentMessage, { sequence: 2 });
+    expect(emit.mock.calls.map(call => call[1])).toEqual([{ sequence: 2 }]);
+    expect(testable.deliveries.size).toBe(0);
   });
 });
 
@@ -70,6 +153,7 @@ describe('ConversationsGateway recommendation ownership', () => {
     acceptRecommendation,
     startBenchmarkCreation,
     sendUserMessage,
+    currentOwnerId: jest.fn().mockResolvedValue('staff-user-id'),
   } as unknown as ConversationsService;
   const user = {
     id: 'staff-user-id',
@@ -88,7 +172,7 @@ describe('ConversationsGateway recommendation ownership', () => {
       {} as WsJwtAuthGuard
     );
     emit = jest.fn();
-    client = { id: 'socket-1', emit } as unknown as Socket;
+    client = { id: 'socket-1', emit, data: { user } } as unknown as Socket;
   });
 
   it.each(['onSelectRecommendation', 'onRejectRecommendation'] as const)(
@@ -142,10 +226,11 @@ it('delivers Factory explanations unchanged with canonical test IDs', async () =
   const service = {
     requestRecommendations: jest.fn().mockResolvedValue({ id: 'request-id', conversationId: 'conversation-id' }),
     executeRecommendationRequest: jest.fn().mockResolvedValue(result),
+    currentOwnerId: jest.fn().mockResolvedValue('owner'),
   } as unknown as ConversationsService;
   const gateway = new ConversationsGateway(service, {} as RecommendationsService, {} as WsJwtAuthGuard);
   const emit = jest.fn();
-  const client = { id: 'socket-id', emit } as unknown as Socket;
+  const client = { id: 'socket-id', emit, data: { user: { id: 'owner' } } } as unknown as Socket;
   await gateway.onRequestRecommendations(client, { id: 'owner' } as RequestUser, {
     conversationId: 'conversation-id', query: 'Medical benchmark',
   });
@@ -153,5 +238,5 @@ it('delivers Factory explanations unchanged with canonical test IDs', async () =
 });
 
 function socket(id: string): Socket {
-  return { id } as Socket;
+  return { id, data: { user: { id: 'owner' } } } as Socket;
 }

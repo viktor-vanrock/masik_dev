@@ -49,6 +49,12 @@ describe('BenchmarkSearchDocumentBuilder', () => {
     ],
   };
 
+  it('indexes the explicit banking flag for recommendations without guessing from names', () => {
+    const builder = new BenchmarkSearchDocumentBuilder();
+    expect(builder.build({ ...source, isBanking: true })).toContain('Банковский сет / Banking set');
+    expect(builder.build({ ...source, isBanking: false, name: 'Banking' })).not.toContain('Catalog classification:');
+  });
+
   it('builds one stable document with taxonomy and subsample summaries', () => {
     const builder = new BenchmarkSearchDocumentBuilder();
     const first = builder.build(source);

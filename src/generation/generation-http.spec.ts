@@ -9,6 +9,7 @@ import request from 'supertest';
 import { JwtAuthGuard } from '@/auth/jwt/jwt-auth.guard';
 import { JwtStrategy } from '@/auth/jwt/jwt.strategy';
 import { OriginCsrfGuard } from '@/common/guards/origin-csrf.guard';
+import { PrismaService } from '@/prisma/prisma.service';
 import { BenchmarkJobsController } from './benchmark-jobs.controller';
 import { BenchmarkJobsService } from './benchmark-jobs.service';
 import { GenerationController } from './generation.controller';
@@ -22,7 +23,8 @@ describe('Generation HTTP authorization and worker body parsing', () => {
     getBySession: jest.fn().mockResolvedValue({ job: null }),
     getForOwner: jest.fn().mockResolvedValue({ status: 'none' }),
     retryForOwner: jest.fn().mockResolvedValue({ status: 'queued' }),
-    cancelForOwner: jest.fn().mockResolvedValue({ status: 'cancelled' }) };
+    cancelForOwner: jest.fn().mockResolvedValue({ status: 'cancelled' }),
+    cancelForSession: jest.fn().mockResolvedValue({ jobId: id, status: 'cancelled' }) };
   const config: Record<string, unknown> = {
     'agent.apiKey': 'test-factory-service-token', jwtAccessSecret: 'test-cookie-signing-key',
     nodeEnv: 'dev', trustedOrigins: [],
@@ -35,6 +37,7 @@ describe('Generation HTTP authorization and worker body parsing', () => {
       imports: [PassportModule],
       controllers: [BenchmarkJobsController, GenerationController],
       providers: [JwtStrategy, InterviewerServiceTokenGuard,
+        { provide: PrismaService, useValue: { user: { findUnique: async () => ({ id: 'owner', username: 'owner', role: 'USER' }) } } },
         { provide: ConfigService, useValue: { get: (key: string) => config[key], getOrThrow: (key: string) => config[key] } },
         { provide: BenchmarkJobsService, useValue: service },
         { provide: APP_GUARD, useClass: OriginCsrfGuard },
@@ -91,5 +94,15 @@ describe('Generation HTTP authorization and worker body parsing', () => {
       .set('Cookie', cookie).set('Origin', 'http://localhost:5173').expect(200, { status: 'cancelled' });
     expect(service.cancelForOwner).toHaveBeenCalledTimes(1);
     expect(service.cancelForOwner).toHaveBeenCalledWith(id, 'owner', id);
+  });
+
+  it('requires the service token for session-scoped agent cancellation', async () => {
+    const route = `/api/internal/v1/benchmark-jobs/session/${id}/${id}/cancel`;
+    await request(app.getHttpServer()).post(route).expect(401);
+    await request(app.getHttpServer()).post(route).set('Authorization', 'Bearer wrong').expect(401);
+    await request(app.getHttpServer()).post(route)
+      .set('Authorization', 'Bearer test-factory-service-token').expect(200);
+    expect(service.cancelForSession).toHaveBeenCalledTimes(1);
+    expect(service.cancelForSession).toHaveBeenCalledWith(id, id);
   });
 });

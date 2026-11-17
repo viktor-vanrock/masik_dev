@@ -1,4 +1,4 @@
-import { Body, Controller, HttpCode, Param, ParseUUIDPipe, Post, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Post, UseGuards } from '@nestjs/common';
 import { CsrfExempt } from '@/common/decorators/csrf-exempt.decorator';
 import { Public } from '@/common/decorators/public.decorator';
 import { InterviewerServiceTokenGuard } from './interviewer-service-token.guard';
@@ -10,6 +10,23 @@ import { ProductionJobsService } from './production-jobs.service';
 @Controller('internal/v1/production-jobs')
 export class ProductionJobsController {
   constructor(private readonly jobs: ProductionJobsService) {}
+
+  @Post()
+  create(@Body() body: unknown) {
+    return this.jobs.accept(body);
+  }
+
+  @Get('session/:sessionId')
+  getBySession(@Param('sessionId', new ParseUUIDPipe()) sessionId: string) {
+    return this.jobs.getBySession(sessionId);
+  }
+
+  @Post('session/:sessionId/:jobId/cancel')
+  @HttpCode(200)
+  cancel(@Param('sessionId', new ParseUUIDPipe()) sessionId: string,
+    @Param('jobId', new ParseUUIDPipe()) jobId: string) {
+    return this.jobs.cancelForSession(sessionId, jobId);
+  }
 
   @Post('claim')
   @HttpCode(200)
