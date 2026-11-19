@@ -1,5 +1,19 @@
 replicaCount: 1
 
+configMap:
+  enabled: true
+  config:
+    EMBEDDING_BATCH_SIZE: "32"
+    EMBEDDING_DIMENSIONS: "1536"
+    EMBEDDING_MAX_RETRIES: "2"
+    EMBEDDING_MODEL: "Qwen/Qwen3-Embedding-8B"
+    EMBEDDING_PROVIDER: "gigachat"
+    EMBEDDING_RETRY_DELAY_MS: "250"
+    EMBEDDING_SOURCE_DIMENSIONS: "4096"
+    EMBEDDING_SPEC_ID: "Qwen-Qwen3-Embedding-8B:benchmark-test-document-v1:dim-1536:l2"
+    EMBEDDING_TIMEOUT_MS: "120000"
+    EMBEDDING_URL: "http://10.224.57.128:8004/v1/embeddings"
+
 image:
   repository: registry.sberdevices.ru/rndbtoc/benchmark-catalog/benchmark-catalog-back/benchmark-catalog-back
   pullPolicy: IfNotPresent

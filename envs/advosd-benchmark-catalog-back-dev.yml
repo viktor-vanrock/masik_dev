@@ -1,5 +1,20 @@
 replicaCount: 1
 
+configMap:
+  enabled: true
+  config:
+    EMBEDDING_PROVIDER: "qwen"
+    EMBEDDING_MODEL: "qwen/qwen3-embedding-8b"
+    EMBEDDING_DIMENSIONS: "4096"
+    EMBEDDING_URL: "https://or.crbrcloud.ru/api/v1"
+    EMBEDDING_API_KEY: ""
+    EMBEDDING_BATCH_SIZE: "32"
+    EMBEDDING_MAX_RETRIES: "2"
+    EMBEDDING_RETRY_DELAY_MS: "250"
+    EMBEDDING_SOURCE_DIMENSIONS: "4096"
+    EMBEDDING_SPEC_ID: "Qwen-Qwen3-Embedding-8B:benchmark-test-document-v1:dim-1536:l2"
+    EMBEDDING_TIMEOUT_MS: "120000"
+
 image:
   repository: registry.sberdevices.ru/rndbtoc/benchmark-catalog/benchmark-catalog-back/benchmark-catalog-back
   pullPolicy: IfNotPresent
