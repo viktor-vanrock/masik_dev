@@ -4,6 +4,7 @@ include:
       - '.nodejs-templates.yml'
       - '.deploy.yml'
       - '.security-sast-sca.yml'
+      - '.security-container.yml'
   - '.deploy.yml'
 
 # MR checks never create images or expose deployment jobs.
@@ -32,6 +33,7 @@ stages:
   - build
   - test
   - pack
+  - container_test
   - deploy
 
 .rules:
@@ -155,3 +157,12 @@ docker_kaniko:
     - build
   rules:
     - !reference [.rules, rules_main]
+
+container-security:
+  stage: container_test
+  needs:
+    - job: docker_kaniko
+      artifacts: true
+  rules:
+    - !reference [.rules, rules_main]
+  allow_failure: true
