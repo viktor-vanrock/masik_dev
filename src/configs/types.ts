@@ -77,7 +77,7 @@ export type KafkaEnvType = {
   recommendationRetryMaxDelayMs: number;
 };
 
-export type EmbeddingProviderMode = 'mock' | 'gigachat';
+export type EmbeddingProviderMode = 'mock' | 'gigachat' | 'qwen';
 
 export type EmbeddingEnvType = {
   credentials?: string;

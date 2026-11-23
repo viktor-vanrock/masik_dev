@@ -57,6 +57,40 @@ describe('EmbeddingService', () => {
     expect(queryBody).not.toHaveProperty('dimensions');
   });
 
+  it('instructs a Qwen query and leaves the document text unchanged', async () => {
+    const fetchMock = jest.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(embeddingResponse([[3, 4]]))
+      .mockResolvedValueOnce(embeddingResponse([[4, 3]]));
+    const service = createService(httpConfiguration({
+      provider: 'qwen',
+      url: 'https://or.crbrcloud.ru/api/v1/embeddings',
+      apiKey: 'gateway-key',
+      model: 'qwen/qwen3-embedding-8b',
+      specId: 'openrouter:qwen3-embedding-8b:benchmark-test-document-v1:dim-4096:l2:whole-input-v1',
+      dimensions: 2,
+      sourceDimensions: 4096,
+      queryInstruction: 'Instruct: retrieve the benchmark\nQuery:',
+    }));
+
+    await service.embedQuery('налоги');
+    await service.embedDocument('Описание бенчмарка');
+
+    expect(requestBody(fetchMock, 0)).toEqual({
+      model: 'qwen/qwen3-embedding-8b',
+      input: ['Instruct: retrieve the benchmark\nQuery:налоги'],
+      dimensions: 2,
+    });
+    expect(requestBody(fetchMock, 1)).toEqual({
+      model: 'qwen/qwen3-embedding-8b',
+      input: ['Описание бенчмарка'],
+      dimensions: 2,
+    });
+    expect(fetchMock.mock.calls[0]?.[1]).toEqual(expect.objectContaining({
+      headers: expect.objectContaining({ Authorization: 'Bearer gateway-key' }),
+    }));
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
   it('rejects a legacy 4096-dimensional vector without truncating it', async () => {
     const full = Array<number>(4_096).fill(0);
     full[0] = 3;

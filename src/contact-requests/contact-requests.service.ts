@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, InternalServerErrorException } from '@nestjs/common';
-import { isImportedDemoContext, lockConversation } from '@/conversations/conversation-access';
-import { presentDemoRequest } from '@/conversations/demo-request';
+import { lockConversation } from '@/conversations/conversation-access';
+import { demoContactMaterial } from '@/conversations/demo-contact-material';
 import { Prisma } from '@/generated/prisma/client';
 import { stableStringify } from '@/generation/job-contract';
 import { PrismaService } from '@/prisma/prisma.service';
@@ -26,7 +26,7 @@ export class ContactRequestsService {
       ...(anchor ? { cursor: { id: anchor.id }, skip: 1 } : {}),
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       take: 21,
-      select: { id: true, publicNumber: true, chatId: true, fullName: true, email: true,
+      select: { id: true, publicNumber: true, chatId: true, fullName: true, company: true, email: true,
         consent: true, consentAt: true, consentVersion: true, createdAt: true, materialSnapshot: true,
         chat: { select: { title: true, userId: true, isDeleted: true } } },
     });
@@ -36,7 +36,7 @@ export class ContactRequestsService {
         void id;
         const snapshot = materialSnapshot as Record<string, unknown> | null;
         const prepared = snapshot?.preparedBrief as Record<string, unknown> | undefined;
-        const raw = prepared?.requirements;
+        const raw = prepared?.requirements ?? snapshot?.requirements;
         const requirements = raw && 'object' === typeof raw && !Array.isArray(raw)
           ? Object.fromEntries(Object.entries(raw).filter((entry): entry is [string, string] => 'string' === typeof entry[1]))
           : null;
@@ -48,9 +48,12 @@ export class ContactRequestsService {
 
   async create(input: CreateContactRequestDto, ownerId: string, key: string): Promise<{ publicNumber: string }> {
     const idempotencyKey = contactIdempotencyKey(key);
+    const company = input.company?.trim() || null;
     const requestHash = createHash('sha256').update(stableStringify({
       chatId: input.chatId.toLowerCase(), fullName: input.fullName.trim(), email: input.email.trim(),
       consent: input.consent, consentVersion: CONTACT_CONSENT_VERSION,
+      // Preserve replay hashes for requests submitted before company was introduced.
+      ...(company ? { company } : {}),
     })).digest('hex');
     let attempts = 0;
     while (true) {
@@ -59,17 +62,13 @@ export class ContactRequestsService {
         return await this.prisma.$transaction(async (tx) => {
           const chat = await lockConversation(tx, input.chatId, ownerId);
           if ('DEMO' !== chat.role) throw new ForbiddenException('Contacts are available only for DEMO accounts');
-          const prepared = presentDemoRequest(chat.agentContext);
-          if (!prepared || 'completed' === chat.status || isImportedDemoContext(chat.agentContext)) {
-            throw new ConflictException('Contacts require an unfinished DEMO request with a saved Brief');
-          }
+          const materialSnapshot = demoContactMaterial(chat.status, chat.agentContext);
+          if (!materialSnapshot) throw new ConflictException('Contacts require saved DEMO material');
           const existing = await tx.contactRequest.findUnique({
             where: { requestOwnerId_idempotencyKey: { requestOwnerId: ownerId, idempotencyKey } },
             select: { publicNumber: true, requestHash: true },
           });
           if (existing) return this.replay(existing, requestHash);
-          const context = chat.agentContext as Prisma.JsonObject | null;
-          const materialSnapshot = { kind: 'prepared_brief', revision: prepared.revision, preparedBrief: context!.prepared_brief! };
           return tx.contactRequest.create({
             data: {
               publicNumber,
@@ -79,6 +78,7 @@ export class ContactRequestsService {
               idempotencyKey,
               requestHash,
               fullName: input.fullName.trim(),
+              company,
               email: input.email.trim(),
               consent: true,
               consentVersion: CONTACT_CONSENT_VERSION,

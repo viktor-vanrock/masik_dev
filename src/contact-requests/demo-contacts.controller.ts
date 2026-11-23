@@ -16,7 +16,7 @@ export class DemoContactsController {
 
   @Post()
   @UseGuards(ContactRequestsRateLimitGuard)
-  @ApiOperation({ summary: 'Save visitor contacts for an owned unfinished DEMO request with a saved Brief' })
+  @ApiOperation({ summary: 'Save visitor contacts for owned saved DEMO material, including completed constructed chats' })
   create(@Body() body: CreateDemoContactDto, @CurrentUser() user: RequestUser,
     @Headers('Idempotency-Key') key: string) {
     const { conversationId, ...contact } = body;

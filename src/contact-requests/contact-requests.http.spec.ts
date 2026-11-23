@@ -28,7 +28,7 @@ describe('POST /api/contact-requests', () => {
   const jwt = new JwtService({ secret: String(config.jwtAccessSecret) });
   const users = new Map([
     ['owner-id', 'USER'], ['demo-id', 'DEMO'], ['ADMIN-id', 'ADMIN'],
-    ['SUPERUSER-id', 'SUPERUSER'], ['limited-owner', 'USER'],
+    ['SUPERUSER-id', 'SUPERUSER'], ['limited-owner', 'USER'], ['company-owner', 'USER'],
   ].map(([id, role]) => [id, { id, username: id, role }]));
   const key = randomUUID();
   const cookie = `access_token=${jwt.sign({ sub: 'owner-id', username: 'owner', role: 'user' })}`;
@@ -71,6 +71,8 @@ describe('POST /api/contact-requests', () => {
       expect(schema.required).toEqual(expect.arrayContaining([idField, 'fullName', 'email', 'consent', 'consentVersion']));
       expect(schema.properties!.consentVersion).toMatchObject({ type: 'string', enum: [CONTACT_CONSENT_VERSION] });
       expect(schema.properties!.consent).toMatchObject({ type: 'boolean', enum: [true] });
+      expect(schema.properties!.company).toMatchObject({ type: 'string', maxLength: 200, nullable: true });
+      expect(schema.required).not.toContain('company');
       expect(schema.properties).not.toHaveProperty('chatId' === idField ? 'conversationId' : 'chatId');
     }
     expect(document.paths['/api/demo/contacts'].post!.requestBody).toMatchObject({
@@ -134,6 +136,28 @@ describe('POST /api/contact-requests', () => {
     await request(app.getHttpServer()).post('/api/contact-requests').set('Idempotency-Key', key)
       .set('Origin', 'http://localhost:5173').set('Cookie', cookie)
       .send({ ...body, ...patch }).expect(400);
+    expect(service.create).not.toHaveBeenCalled();
+  });
+
+  it.each(['/api/demo/contacts', '/api/contact-requests'])('accepts and validates optional company in %s', async (path) => {
+    const companyCookie = `access_token=${jwt.sign({ sub: 'company-owner', username: 'owner', role: 'user' })}`;
+    const { chatId, ...contact } = body;
+    const data = path.includes('/demo/') ? { ...contact, conversationId: chatId } : body;
+    for (const company of [undefined, null, '', '  ', '  Компания  ', 'Я'.repeat(200)]) {
+      await request(app.getHttpServer()).post(path).set('Idempotency-Key', key)
+        .set('Origin', 'http://localhost:5173').set('Cookie', companyCookie)
+        .send({ ...data, company }).expect(201);
+      expect(service.create).toHaveBeenLastCalledWith(expect.objectContaining({
+        chatId,
+      }), 'company-owner', key);
+      expect(service.create.mock.calls.at(-1)![0].company).toBe(company === undefined ? undefined : company?.trim() || null);
+    }
+    service.create.mockClear();
+    for (const company of [42, true, [], {}, 'Я'.repeat(201)]) {
+      await request(app.getHttpServer()).post(path).set('Idempotency-Key', key)
+        .set('Origin', 'http://localhost:5173').set('Cookie', companyCookie)
+        .send({ ...data, company }).expect(400);
+    }
     expect(service.create).not.toHaveBeenCalled();
   });
 

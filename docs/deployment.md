@@ -415,7 +415,46 @@ interviewer и Redis-контекст. Его search tool вызывает Catal
 должны соответствовать `THIRD_PARTY_API_KEY` Catalog. Существующие Redis
 настройки, контекст интервью, Inventor и Producer при этом сохраняются.
 
-## 11. Совместимость образов Catalog и Factory для WebSocket
+## 11. Переход поиска на Qwen3 Embedding 8B
+
+При `EMBEDDING_PROVIDER=qwen` модель выбирают четыре существующие переменные.
+Новых имён нет. Пока провайдер `gigachat` или не задан, эти переменные не читаются.
+
+- `EMBEDDING_MODEL`, по умолчанию `qwen/qwen3-embedding-8b`;
+- `EMBEDDING_DIMENSIONS`, по умолчанию `4096`, целое от 32 до 8192; этот размер уходит в запрос и должен совпасть с длиной ответа;
+- `EMBEDDING_URL`, по умолчанию `https://or.crbrcloud.ru/api/v1`; клиент сам добавляет `/embeddings`, если его ещё нет в адресе;
+- `EMBEDDING_API_KEY`, заголовок `Authorization: Bearer`.
+
+Spec собирается из модели и размера, например
+`openai:qwen-qwen3-embedding-8b:benchmark-test-document-v1:dim-4096:l2:whole-input-v1`.
+`EMBEDDING_SPEC_ID` не используется. Для модели, в имени которой есть `qwen`,
+инструкция дописывается только к тексту запроса; карточки уходят как есть.
+Окно Qwen3 Embedding 8B — 32768 токенов. Пакет индексации 8 текстов, timeout
+120000 ms, retries 2. Бюджет эмбеддинга одного поискового запроса — 15 секунд.
+
+В Catalog Vault (`rndbtoc/benchmark-catalog-back`) задать `EMBEDDING_PROVIDER=qwen`
+и `EMBEDDING_API_KEY`. Модель, размер и адрес меняют только если нужны не значения
+по умолчанию. Миграция БД не нужна.
+
+После выкладки той же версии образа, без seed и reset:
+
+```bash
+npm run search:reindex:prod
+```
+
+Локально, из корня `benchmark-catalog-back`, после `EMBEDDING_PROVIDER=qwen`
+и `EMBEDDING_API_KEY` в `.env`:
+
+```bash
+npm run search:reindex
+```
+
+Переиндексация помечает документы старой spec устаревшими и удаляет их. Пока она
+идёт, полнотекстовый поиск работает, векторный видит только уже записанные строки
+новой spec. Готово, когда `indexed` равен числу опубликованных тестов, `failed=0`,
+а readiness показывает `searchIndex=synchronized` и `outOfSync=0`.
+
+## 12. Совместимость образов Catalog и Factory для WebSocket
 
 Catalog `0.0.1.108` (`be3301f`, pipeline 4870348) использует историю сообщений
 с `history[].id`, а также ответы агента `text` и `recommendations`.

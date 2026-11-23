@@ -1,7 +1,14 @@
 import { Transform } from 'class-transformer';
 import { IsInt, IsOptional, IsString, IsUUID, Max, MaxLength, Min } from 'class-validator';
 
-export class ListAdminConversationsDto {
+export class SearchAdminConversationsDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(255)
+  search?: string;
+}
+
+export class ListAdminConversationsDto extends SearchAdminConversationsDto {
   @IsOptional()
   @Transform(({ value }) => 'string' === typeof value || 'number' === typeof value ? Number(value) : NaN)
   @IsInt()
@@ -14,11 +21,6 @@ export class ListAdminConversationsDto {
   @Min(1)
   @Max(100)
   limit: number = 20;
-
-  @IsOptional()
-  @IsString()
-  @MaxLength(255)
-  search?: string;
 }
 
 export class TransferConversationDto {

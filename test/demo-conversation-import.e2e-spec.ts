@@ -71,6 +71,7 @@ describe('Completed DEMO chat import (PostgreSQL + HTTP)', () => {
     expect(detail.specification).toEqual({ name: body.specification.name, goal: body.specification.goal, domain: body.specification.domain,
       language: body.specification.language, metric: body.specification.metric, taskFormat: body.specification.taskFormat, scenario: 'create' });
     expect(detail.responseState).toBeNull();
+    expect(detail.contactRequestAvailable).toBe(true);
     expect(detail).not.toHaveProperty('agentContext');
     const generation = (await get(`conversations/${id}/generation`).expect(200)).body;
     expect(generation).toMatchObject({ jobId: inventorJobId, status: 'succeeded', examples: body.inventorExamples });
@@ -83,7 +84,7 @@ describe('Completed DEMO chat import (PostgreSQL + HTTP)', () => {
     await get(`conversations/${id}/generation`, user).expect(404);
     await get(`conversations/${id}/production`, admin).expect(404);
     await request(app.getHttpServer()).post('/api/demo/contacts').set('Cookie', cookies.get(demo)!).set('Origin', E2E_ORIGIN)
-      .set('Idempotency-Key', randomUUID()).send({ conversationId: id, fullName: 'Посетитель AIJ', email: 'visitor@example.test', consent: true, consentVersion: CONTACT_CONSENT_VERSION }).expect(409);
+      .set('Idempotency-Key', randomUUID()).send({ conversationId: id, fullName: 'Посетитель AIJ', email: 'visitor@example.test', consent: true, consentVersion: CONTACT_CONSENT_VERSION }).expect(201);
     await request(app.getHttpServer()).patch(`/api/conversations/${id}`).set('Cookie', cookies.get(demo)!).set('Origin', E2E_ORIGIN)
       .send({ title: 'Changed' }).expect(409);
     await request(app.getHttpServer()).post(`/api/conversations/${id}/generation/retry`).set('Cookie', cookies.get(demo)!).set('Origin', E2E_ORIGIN).expect(403);
@@ -194,6 +195,42 @@ describe('Completed DEMO chat import (PostgreSQL + HTTP)', () => {
       .set('Cookie', cookies.get(who)!).set('Origin', E2E_ORIGIN)
       .send({ ...material, expectedOwnerId: userId, expectedUpdatedAt: updatedAt });
   };
+
+  it('offers contacts for an existing constructed chat after transfer to DEMO and freezes its server specification', async () => {
+    const body = { ...payload(), targetUserId: actor };
+    const imported = (await post(body).expect(201)).body;
+    const original = (await editor(imported.id).expect(200)).body;
+    original.specification.goal = 'Constructed support evaluation';
+    await save(imported.id, original).expect(200);
+    expect((await get(`conversations/${imported.id}`, actor).expect(200)).body).not.toHaveProperty('contactRequestAvailable');
+    await request(app.getHttpServer()).post(`/api/admin/conversations/${imported.id}/transfer`)
+      .set('Cookie', cookies.get(actor)!).set('Origin', E2E_ORIGIN).send({ expectedOwnerId: actor, targetUserId: demo }).expect(201);
+    const detail = (await get(`conversations/${imported.id}`).expect(200)).body;
+    expect(detail).toMatchObject({ status: 'completed', readOnly: true, contactRequestAvailable: true });
+    expect(detail).not.toHaveProperty('demoRequest');
+    await get(`conversations/${imported.id}`, actor).expect(404);
+    const key = randomUUID();
+    const contact = (who = demo) => request(app.getHttpServer()).post('/api/demo/contacts')
+      .set('Cookie', cookies.get(who)!).set('Origin', E2E_ORIGIN).set('Idempotency-Key', key)
+      .send({ conversationId: imported.id, fullName: 'Посетитель AIJ', email: 'visitor@example.test', company: 'Компания',
+        consent: true, consentVersion: CONTACT_CONSENT_VERSION });
+    const first = await contact().expect(201);
+    expect((await contact().expect(201)).body).toEqual(first.body);
+    await contact(actor).expect(404);
+    const rows = await prisma.contactRequest.findMany({ where: { chatId: imported.id } });
+    expect(rows).toHaveLength(1);
+    expect(rows[0].materialSnapshot).toMatchObject({ kind: 'completed_demo', requirements: { goal: original.specification.goal } });
+    const edited = (await editor(imported.id).expect(200)).body;
+    edited.specification.goal = 'A later edit';
+    await save(imported.id, edited).expect(200);
+    const frozen = await prisma.contactRequest.findUniqueOrThrow({ where: { id: rows[0].id } });
+    expect(frozen.materialSnapshot).toEqual(rows[0].materialSnapshot);
+    const registry = (await get('contact-requests', admin).expect(200)).body;
+    expect(registry.data.find((row: { publicNumber: string }) => row.publicNumber === first.body.publicNumber))
+      .toMatchObject({ requirements: { goal: original.specification.goal }, chatAvailable: false });
+    await prisma.conversation.update({ where: { id: imported.id }, data: { isDeleted: true, deletedAt: new Date() } });
+    await contact().expect(404);
+  });
 
   it('round-trips generation UI components at their history positions without dispatching work', async () => {
     const body = payload();

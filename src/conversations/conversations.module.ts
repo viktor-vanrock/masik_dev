@@ -10,6 +10,7 @@ import { HypothesesModule } from '@/hypotheses/hypotheses.module';
 import { RecommendationsModule } from '@/recommendations/recommendations.module';
 import { AdminConversationsController } from './admin-conversations.controller';
 import { AdminConversationsService } from './admin-conversations.service';
+import { AdminInterviewsService } from './admin-interviews.service';
 import { agentServiceProvider } from './agent/agent.provider';
 import { AgentWsService } from './agent/agent.ws.service';
 import { ConversationImprovementService } from './conversation-improvement.service';
@@ -32,6 +33,7 @@ import { conversationsRepositoryProvider } from './repository/conversations.repo
   providers: [
     ConversationsService,
     AdminConversationsService,
+    AdminInterviewsService,
     DemoConversationImportService,
     DemoConversationEditorService,
     ConversationImprovementService,

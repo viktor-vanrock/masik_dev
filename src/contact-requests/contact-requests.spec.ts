@@ -1,9 +1,10 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { InternalServerErrorException, NotFoundException } from '@nestjs/common';
 import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
 import { Prisma } from '@/generated/prisma/client';
+import { stableStringify } from '@/generation/job-contract';
 import { PrismaService } from '@/prisma/prisma.service';
 import { CONTACT_CONSENT_VERSION } from './consent-version';
 import { ContactRequestsService } from './contact-requests.service';
@@ -59,7 +60,30 @@ describe('contact requests', () => {
     expect(createRequest).toHaveBeenCalledTimes(2);
   });
 
-  it('rejects mock or completed material instead of asking for contacts after the result is ready', async () => {
+  it.each([undefined, null, '', ' \n\t ', '  Компания  '])('normalizes optional company before persistence: %j', async (company) => {
+    const create = jest.fn().mockResolvedValue({ publicNumber: 'AIJ-company' });
+    const dto = plainToInstance(CreateContactRequestDto, { ...input, company });
+    expect(validateSync(dto)).toHaveLength(0);
+    await new ContactRequestsService(storage(create)).create(dto, 'owner-id', randomUUID());
+    expect(create.mock.calls[0][0].data.company).toBe(company?.trim() || null);
+  });
+
+  it('preserves legacy request hashes for omitted, blank, and null companies', async () => {
+    const requestHash = createHash('sha256').update(stableStringify({
+      chatId, fullName: 'Иван Иванов', email: 'ivan@пример.рф', consent: true, consentVersion: CONTACT_CONSENT_VERSION,
+    })).digest('hex');
+    const create = jest.fn();
+    const prisma = storage(create);
+    (prisma.contactRequest.findUnique as jest.Mock).mockResolvedValue({ publicNumber: 'AIJ-legacy', requestHash });
+    const service = new ContactRequestsService(prisma);
+    for (const company of [undefined, null, '', '   ']) {
+      await expect(service.create({ ...input, company }, 'owner-id', randomUUID())).resolves.toEqual({ publicNumber: 'AIJ-legacy' });
+    }
+    await expect(service.create({ ...input, company: 'Новая компания' }, 'owner-id', randomUUID())).rejects.toMatchObject({ status: 409 });
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it('rejects mock or completed material without a saved specification', async () => {
     const create = jest.fn().mockResolvedValue({ publicNumber: 'AIJ-MOCK' });
     const findMock = jest.fn().mockResolvedValue({ id: 'saved-result' });
     const tx = { $queryRaw: jest.fn().mockResolvedValue([{ id: chatId, role: 'DEMO', status: 'active', agentContext: null }]),
@@ -72,6 +96,17 @@ describe('contact requests', () => {
     tx.$queryRaw.mockResolvedValue([{ id: chatId, role: 'DEMO', status: 'completed', agentContext: null }]);
     await expect(local.create(inputDto, 'owner-id', randomUUID())).rejects.toMatchObject({ status: 409 });
     expect(create).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['prepared_brief', prepared],
+    ['completed_demo', { requirements: prepared.requirements, demo_import: { kind: 'demo_import', source: 'demo_constructor' } }],
+  ])('snapshots trusted completed material (%s)', async (kind, agentContext) => {
+    const create = jest.fn().mockImplementation(async ({ data }) => ({ publicNumber: data.publicNumber }));
+    const prisma = storage(create, jest.fn().mockResolvedValue([{ ...readyChat, status: 'completed', agentContext }]));
+    await new ContactRequestsService(prisma).create(plainToInstance(CreateContactRequestDto, input), 'owner-id', randomUUID());
+    expect(create.mock.calls[0][0].data.materialSnapshot).toMatchObject({ kind });
+    if ('completed_demo' === kind) expect(create.mock.calls[0][0].data.materialSnapshot.requirements).toEqual(prepared.requirements);
   });
 
   it('does not save contacts for an unknown or foreign chat', async () => {
@@ -132,11 +167,13 @@ describe('contact requests', () => {
     });
     const service = new ContactRequestsService({ contactRequest: tx.contactRequest,
       $transaction: (callback: (client: typeof tx) => unknown) => callback(tx) } as unknown as PrismaService);
-    const dto = plainToInstance(CreateContactRequestDto, input);
+    const dto = plainToInstance(CreateContactRequestDto, { ...input, company: 'Компания' });
     const first = await service.create(dto, 'owner-id', key);
-    expect(await service.create({ ...dto, fullName: ` ${dto.fullName} ` }, 'owner-id', key.toUpperCase())).toEqual(first);
+    expect(await service.create({ ...dto, fullName: ` ${dto.fullName} `, company: ' Компания ' }, 'owner-id', key.toUpperCase())).toEqual(first);
     expect(create).toHaveBeenCalledTimes(1);
     await expect(service.create({ ...dto, email: 'different@example.test' }, 'owner-id', key)).rejects.toMatchObject({ status: 409 });
+    await expect(service.create({ ...dto, company: 'Другая' }, 'owner-id', key)).rejects.toMatchObject({ status: 409 });
+    await expect(service.create({ ...dto, company: null }, 'owner-id', key)).rejects.toMatchObject({ status: 409 });
     expect(create).toHaveBeenCalledTimes(1);
     expect(findUnique).toHaveBeenCalledWith({
       where: { requestOwnerId_idempotencyKey: { requestOwnerId: 'owner-id', idempotencyKey: key } },
