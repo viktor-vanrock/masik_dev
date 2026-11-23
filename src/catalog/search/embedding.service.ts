@@ -28,7 +28,13 @@ export class EmbeddingService {
   }
 
   async embedQuery(input: string, signal?: AbortSignal): Promise<EmbeddingVector> {
-    const [result] = await this.embedMany([input], signal);
+    const normalized = input.trim();
+    if (!normalized) throw new Error('Embedding input[0] must not be empty');
+    const instruction = this.config.queryInstruction.trim();
+    const prepared = 'qwen' === this.config.provider && instruction
+      ? `${instruction}${normalized}`
+      : normalized;
+    const [result] = await this.embedMany([prepared], signal);
     if (!result) {
       throw new ServiceUnavailableException(
         'Embedding provider returned no query embedding'
@@ -81,7 +87,7 @@ export class EmbeddingService {
     for (let attempt = 0; attempt <= this.config.maxRetries; attempt += 1) {
       signal?.throwIfAborted();
       try {
-        return await this.embedGigaChatInputs(normalizedInputs, signal);
+        return await this.embedInBatches(normalizedInputs, signal);
       } catch (error: unknown) {
         signal?.throwIfAborted();
         lastError = error;
@@ -124,31 +130,63 @@ export class EmbeddingService {
       if (this.token?.value === accessToken) this.token = null;
       if (refreshUnauthorized) return this.fetchEmbeddings(inputs, signal, false);
     }
-    if (status < 200 || status >= 300) {
-      throw new EmbeddingHttpError(status);
-    }
+    return this.vectorsFromResponse(status, payload, inputs.length);
+  }
 
-    if (!payload || !Array.isArray(payload.data) || payload.data.length !== inputs.length) {
+  private async fetchQwenEmbeddings(
+    inputs: readonly string[],
+    signal?: AbortSignal
+  ): Promise<readonly EmbeddingVector[]> {
+    if (!this.config.apiKey) throw new Error('EMBEDDING_API_KEY is required for embeddings');
+    if (!this.config.url) throw new Error('EMBEDDING_URL is required for embeddings');
+    const { status, payload } = await this.requestJson(this.config.url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        'Accept-Encoding': 'identity',
+        Authorization: `Bearer ${this.config.apiKey}`,
+      },
+      body: JSON.stringify({
+        model: this.config.model,
+        input: inputs,
+        dimensions: this.config.dimensions,
+      }),
+    }, signal);
+    signal?.throwIfAborted();
+    return this.vectorsFromResponse(status, payload, inputs.length);
+  }
+
+  private vectorsFromResponse(
+    status: number,
+    payload: Record<string, unknown> | null,
+    expectedLength: number
+  ): readonly EmbeddingVector[] {
+    if (status < 200 || status >= 300) throw new EmbeddingHttpError(status);
+    if (!payload || !Array.isArray(payload.data) || payload.data.length !== expectedLength) {
       throw new Error('response.data has unexpected length');
     }
+    return this.vectorsFrom(payload, this.orderedItems(payload.data as EmbeddingResponseItem[]));
+  }
 
-    const ordered = (payload.data as EmbeddingResponseItem[])
+  private orderedItems(data: readonly EmbeddingResponseItem[]): EmbeddingResponseItem[] {
+    const ordered = data
       .map((item, fallbackIndex) => ({
         item,
         index: 'number' === typeof item.index ? item.index : fallbackIndex,
       }))
       .sort((left, right) => left.index - right.index);
-
-    if (
-      ordered.some(
-        ({ index }, position) =>
-          !Number.isInteger(index) || index !== position
-      )
-    ) {
+    if (ordered.some(({ index }, position) => !Number.isInteger(index) || index !== position)) {
       throw new Error('response.data contains invalid or duplicate indexes');
     }
+    return ordered.map(({ item }) => item);
+  }
 
-    return ordered.map(({ item }, index) => {
+  private vectorsFrom(
+    payload: Record<string, unknown>,
+    items: readonly EmbeddingResponseItem[]
+  ): readonly EmbeddingVector[] {
+    return items.map((item, index) => {
       const values = this.prepareVector(item.embedding, index);
       return {
         values,
@@ -161,7 +199,7 @@ export class EmbeddingService {
     });
   }
 
-  private async embedGigaChatInputs(
+  private async embedInBatches(
     inputs: readonly string[],
     signal?: AbortSignal
   ): Promise<readonly EmbeddingVector[]> {
@@ -169,8 +207,11 @@ export class EmbeddingService {
     const embedded: EmbeddingVector[] = [];
     for (let offset = 0; offset < inputs.length; offset += this.config.batchSize) {
       signal?.throwIfAborted();
-      embedded.push(...await this.fetchEmbeddings(
-        inputs.slice(offset, offset + this.config.batchSize), signal
+      const batch = inputs.slice(offset, offset + this.config.batchSize);
+      embedded.push(...await (
+        'qwen' === this.config.provider
+          ? this.fetchQwenEmbeddings(batch, signal)
+          : this.fetchEmbeddings(batch, signal)
       ));
     }
     signal?.throwIfAborted();

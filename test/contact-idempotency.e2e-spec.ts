@@ -1,10 +1,11 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { JwtService } from '@nestjs/jwt';
 import { NestExpressApplication } from '@nestjs/platform-express';
 import request from 'supertest';
 import { AUTH_COOKIE_NAME } from '@/auth/cookie/authCookie';
 import { CONTACT_CONSENT_VERSION } from '@/contact-requests/consent-version';
+import { stableStringify } from '@/generation/job-contract';
 import { PrismaService } from '@/prisma/prisma.service';
 import { E2E_ORIGIN } from './support/auth';
 import { createE2eApplication } from './support/create-e2e-application';
@@ -74,6 +75,39 @@ describe('Contact idempotency across HTTP replicas (PostgreSQL)', () => {
       expect(JSON.stringify(conflict.body)).not.toContain('person@пример.рф');
     }
     expect(await prisma.contactRequest.count({ where: { publicNumber: first.body.publicNumber } })).toBe(1);
+  });
+
+  it('persists trimmed companies and treats company changes as a different request across replicas and aliases', async () => {
+    const key = randomUUID();
+    const body = { ...payload(), company: '  Компания  ' };
+    const first = await post(0, key, body).expect(201);
+    const replay = await post(1, key, { ...body, company: 'Компания', chatId: body.conversationId, conversationId: undefined }, 0, true).expect(201);
+    expect(replay.body).toEqual(first.body);
+    expect(await prisma.contactRequest.findUnique({ where: { publicNumber: first.body.publicNumber } }))
+      .toMatchObject({ company: 'Компания', fullName: 'Иван Посетитель' });
+    for (const company of ['Другая компания', null, undefined]) {
+      await post(1, key, { ...body, company }).expect(409);
+    }
+    expect(await prisma.contactRequest.count({ where: { publicNumber: first.body.publicNumber } })).toBe(1);
+  });
+
+  it('replays a pre-company database row for omitted, null, and blank companies', async () => {
+    const key = randomUUID();
+    const body = payload();
+    const { conversationId, fullName, email, consent, consentVersion } = body;
+    const publicNumber = `AIJ-legacy-${randomUUID()}`;
+    const requestHash = createHash('sha256').update(stableStringify({
+      chatId: conversationId, fullName: fullName.trim(), email: email.trim(), consent, consentVersion,
+    })).digest('hex');
+    await prisma.contactRequest.create({ data: {
+      publicNumber, chatId: conversationId, requestOwnerId: owner, idempotencyKey: key,
+      requestHash, fullName: fullName.trim(), email: email.trim(), consent, consentVersion,
+    } });
+    for (const company of [undefined, null, '', ' \n\t ']) {
+      await post(1, key, { ...body, company }).expect(201, { publicNumber });
+    }
+    await post(1, key, { ...body, company: 'Компания' }).expect(409);
+    expect(await prisma.contactRequest.findUnique({ where: { publicNumber } })).toMatchObject({ company: null, requestHash });
   });
 
   it('preserves independent visitors and scopes keys to their authenticated account', async () => {

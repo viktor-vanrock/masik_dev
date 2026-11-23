@@ -1,13 +1,14 @@
-import { Body, Controller, Get, Headers, Param, ParseUUIDPipe, Post, Put, Query, Res, ValidationPipe } from '@nestjs/common';
-import { ApiBadRequestResponse, ApiBody, ApiConflictResponse, ApiCookieAuth, ApiCreatedResponse, ApiForbiddenResponse, ApiHeader, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
+import { Body, Controller, Get, Header, Headers, Param, ParseUUIDPipe, Post, Put, Query, Res, ValidationPipe } from '@nestjs/common';
+import { ApiBadRequestResponse, ApiBody, ApiConflictResponse, ApiCookieAuth, ApiCreatedResponse, ApiForbiddenResponse, ApiHeader, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiQuery, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import { AUTH_COOKIE_NAME } from '@/auth/cookie/authCookie';
 import { CurrentUser } from '@/common/decorators/currentUser.decorator';
 import { Roles } from '@/common/decorators/role.decorator';
 import { Role } from '@/common/enums/role.enum';
 import { AdminConversationsService } from './admin-conversations.service';
+import { AdminInterviewsService } from './admin-interviews.service';
 import { DemoConversationEditorService } from './demo-conversation-editor.service';
 import { DemoConversationImportService } from './demo-conversation-import.service';
-import { ListAdminConversationsDto, TransferConversationDto } from './dto/adminConversations.dto';
+import { ListAdminConversationsDto, SearchAdminConversationsDto, TransferConversationDto } from './dto/adminConversations.dto';
 import { DemoConversationEditorDto, EditDemoConversationDto } from './dto/edit-demo-conversation.dto';
 import { ImportDemoConversationDto, ImportedDemoConversationDto } from './dto/import-demo-conversation.dto';
 import { DEMO_CHAT_IMPORT_EXAMPLE } from './dto/import-demo-conversation.example';
@@ -20,11 +21,52 @@ import type { Response } from 'express';
 @Controller('admin/conversations')
 export class AdminConversationsController {
   constructor(private readonly service: AdminConversationsService, private readonly imports: DemoConversationImportService,
-    private readonly editor: DemoConversationEditorService) {}
+    private readonly editor: DemoConversationEditorService, private readonly interviews: AdminInterviewsService) {}
+
+  @Get('interviews')
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({ summary: 'List collected interviews and saved Brief availability, including unfinished chats' })
+  @ApiQuery({ name: 'page', required: false, type: Number })
+  @ApiQuery({ name: 'limit', required: false, type: Number })
+  @ApiQuery({ name: 'search', required: false, type: String })
+  @ApiOkResponse({ description: 'Paginated summaries with data and total. Requires a SUPERUSER session.' })
+  listInterviews(@Query() query: ListAdminConversationsDto) {
+    return this.interviews.list(query);
+  }
+
+  @Get('interviews/export')
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({ summary: 'Download all matching interviews and Briefs as JSON' })
+  @ApiQuery({ name: 'search', required: false, type: String })
+  @ApiOkResponse({ description: 'JSON attachment with complete interview documents. Requires a SUPERUSER session.',
+    schema: { type: 'array', items: { type: 'object' } } })
+  exportInterviews(@Query() query: SearchAdminConversationsDto, @CurrentUser() actor: RequestUser,
+    @Res({ passthrough: true }) response: Response) {
+    const file = this.interviews.export(query.search, actor.id);
+    return file.setErrorHandler(error => {
+      file.errorLogger(error);
+      if (response.destroyed) return;
+      if (response.headersSent) {
+        response.destroy();
+        return;
+      }
+      response.removeHeader('Content-Disposition');
+      response.status(500).json({ statusCode: 500, message: 'Не удалось выгрузить интервью' });
+    });
+  }
+
+  @Get(':id/interview')
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({ summary: 'Read an interview with ordered messages, captured requirements and its saved Brief' })
+  @ApiOkResponse({ description: 'Complete interview document. Requires a SUPERUSER session.' })
+  @ApiNotFoundResponse({ description: 'The interview was deleted, does not exist or contains no collected material.' })
+  getInterview(@Param('id', new ParseUUIDPipe({ version: '4' })) id: string) {
+    return this.interviews.findById(id);
+  }
 
   @Post('import')
   @ApiOperation({ summary: 'Import a completed demonstration chat with ready Inventor and Producer results',
-    description: 'SUPERUSER only. The target must be an existing DEMO account or the current SUPERUSER (preview before transfer). Imports ordered messages, specification and ready results atomically. Does not call any model, enqueue generation or publish a catalog card. The owner can read/download results; completed imports do not request or accept new contacts. Repeat the same body with the same Idempotency-Key to retrieve the original import; use a new key for another chat. Requires the normal session cookie and trusted Origin.' })
+    description: 'SUPERUSER only. The target must be an existing DEMO account or the current SUPERUSER (preview before transfer). Imports ordered messages, specification and ready results atomically. Does not call any model, enqueue generation or publish a catalog card. The DEMO owner can read/download results and submit contacts for saved material. Repeat the same body with the same Idempotency-Key to retrieve the original import; use a new key for another chat. Requires the normal session cookie and trusted Origin.' })
   @ApiHeader({ name: 'Idempotency-Key', required: true, description: 'UUID v4, unique for this import. Preserve it when retrying after a network error.' })
   @ApiBody({ type: ImportDemoConversationDto, examples: { completed: { summary: 'Completed support benchmark; replace targetUserId with your DEMO user UUID', value: DEMO_CHAT_IMPORT_EXAMPLE } } })
   @ApiCreatedResponse({ type: ImportedDemoConversationDto, description: 'Imported chat, or the original response on an identical retry.' })

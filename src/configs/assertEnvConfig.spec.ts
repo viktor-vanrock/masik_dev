@@ -43,6 +43,31 @@ describe('assertEnvConfig benchmark topology', () => {
     } finally { process.env = originalEnv; }
   });
 
+  it('accepts the pinned Qwen3 profile', () => {
+    const originalEnv = process.env;
+    process.env = {
+      NODE_ENV: 'production',
+      EMBEDDING_PROVIDER: 'qwen',
+      EMBEDDING_API_KEY: 'synthetic-gateway-key',
+    };
+    try {
+      const embedding = embeddingConfig();
+      expect(embedding.model).toBe('qwen/qwen3-embedding-8b');
+      expect(embedding.dimensions).toBe(4096);
+      expect(embedding.url).toBe('https://or.crbrcloud.ru/api/v1/embeddings');
+      expect(() => assertEnvConfig(validConfig({}, 'dev', embedding))).not.toThrow();
+    } finally { process.env = originalEnv; }
+  });
+
+  it('requires the Qwen gateway key', () => {
+    const originalEnv = process.env;
+    process.env = { EMBEDDING_PROVIDER: 'qwen' };
+    try {
+      expect(() => assertEnvConfig(validConfig({}, 'dev', embeddingConfig())))
+        .toThrow('EMBEDDING_API_KEY');
+    } finally { process.env = originalEnv; }
+  });
+
   it('requires GigaChat credentials instead of silently using a retired embedding URL', () => {
     const originalEnv = process.env;
     process.env = { EMBEDDING_PROVIDER: 'openai-compatible', EMBEDDING_URL: 'http://retired.example:8004' };

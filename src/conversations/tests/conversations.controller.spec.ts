@@ -68,6 +68,22 @@ describe('Public conversation context isolation', () => {
     expect((await controller.findById(record.id, user)).readOnly).toBe(true);
   });
 
+  it('offers contacts only to the DEMO owner of a completed constructed specification without unfreezing it', async () => {
+    findByIdWithMessages.mockResolvedValue({ ...record, status: 'completed', messages: [], agentContext: {
+      demo_import: { kind: 'demo_import', source: 'demo_constructor' }, requirements: {
+        goal: 'Evaluate support', scope: 'Email', output_format: 'Instruction', language: 'Russian', evaluation: 'Accuracy', task_count: '2',
+      },
+    } });
+    const detail = await controller.findById(record.id, { ...user, role: Role.Demo });
+    expect(detail).toMatchObject({ readOnly: true, contactRequestAvailable: true });
+    expect(detail).not.toHaveProperty('agentContext');
+    for (const role of [Role.User, Role.Admin, Role.SuperUser]) {
+      expect(await controller.findById(record.id, { ...user, role })).not.toHaveProperty('contactRequestAvailable');
+    }
+    findByIdWithMessages.mockResolvedValue({ ...record, status: 'completed', messages: [] });
+    expect(await controller.findById(record.id, { ...user, role: Role.Demo })).not.toHaveProperty('contactRequestAvailable');
+  });
+
   it('projects only the seven public specification fields from model context', async () => {
     findByIdWithMessages.mockResolvedValue({ ...record, title: 'Chat title', messages: [], agentContext: {
       ...hidden,

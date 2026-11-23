@@ -60,6 +60,7 @@ describe('DEMO visitor contact flow (PostgreSQL + real HTTP)', () => {
     expect(saved[0].materialSnapshot).toMatchObject({ kind: 'prepared_brief', revision: (prepared.prepared_brief as Prisma.InputJsonObject).revision });
     const detail = await request(app.getHttpServer()).get(`/api/conversations/${id}`).set('Cookie', cookie).expect(200);
     expect(detail.body.demoRequest.status).toBe('ready');
+    expect(detail.body.contactRequestAvailable).toBe(true);
     for (const forbidden of ['visitor@пример.рф', 'Иван Посетитель', 'materialSnapshot', 'prepared_brief', 'contactRequests']) {
       expect(JSON.stringify(detail.body)).not.toContain(forbidden);
     }
@@ -85,18 +86,19 @@ describe('DEMO visitor contact flow (PostgreSQL + real HTTP)', () => {
     expect(await prisma.contactRequest.count({ where: { chatId: id } })).toBe(0);
   });
 
-  it.each([{}, prepared])('rejects contacts for a completed chat even if it retains a prepared Brief', async (agentContext) => {
+  it.each([[{}, false], [prepared, true]] as const)('only accepts completed chats with trusted saved material (%j)', async (agentContext, eligible) => {
     await prisma.conversation.update({ where: { id }, data: { status: 'completed', agentContext } });
-    await post().expect(409);
-    expect(await prisma.contactRequest.count({ where: { chatId: id } })).toBe(0);
+    await post().expect(eligible ? 201 : 409);
+    expect(await prisma.contactRequest.count({ where: { chatId: id } })).toBe(eligible ? 1 : 0);
     const detail = await request(app.getHttpServer()).get(`/api/conversations/${id}`).set('Cookie', cookie).expect(200);
     expect(detail.body).not.toHaveProperty('demoRequest');
+    expect(true === detail.body.contactRequestAvailable).toBe(eligible);
     await request(app.getHttpServer()).patch(`/api/conversations/${id}`).set('Origin', E2E_ORIGIN).set('Cookie', cookie)
       .send({ isArchived: true }).expect(409);
     expect((await prisma.conversation.findUniqueOrThrow({ where: { id } })).status).toBe('completed');
   });
 
-  it('never offers contacts for imported material with stale prepared metadata', async () => {
+  it('does not accept unfinished imported material with stale prepared metadata', async () => {
     await prisma.conversation.update({ where: { id }, data: { agentContext: { ...prepared, demo_import: { kind: 'demo_import' } } } });
     await post().expect(409);
     const detail = await request(app.getHttpServer()).get(`/api/conversations/${id}`).set('Cookie', cookie).expect(200);

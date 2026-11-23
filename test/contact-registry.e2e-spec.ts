@@ -21,6 +21,7 @@ describe('contact registry (PostgreSQL + real HTTP)', () => {
   let chatIds: string[];
   const contacts = Array.from({ length: 45 }, (_, index) => ({
     id: randomUUID(), createdAt: new Date(index < 10 ? '2100-01-02T00:00:00Z' : '2100-01-01T00:00:00Z'),
+    company: index % 2 ? null : 'Компания',
   }));
 
   beforeAll(async () => {
@@ -52,7 +53,7 @@ describe('contact registry (PostgreSQL + real HTTP)', () => {
   });
 
   it('paginates tied timestamps without gaps or duplicates and returns only allowed material', async () => {
-    const rows: Array<{ publicNumber: string; chatId: string; chatAvailable: boolean; requirements: unknown }> = [];
+    const rows: Array<{ publicNumber: string; chatId: string; company: string | null; chatAvailable: boolean; requirements: unknown }> = [];
     const lengths: number[] = [];
     let cursor: string | null = null;
     for (let page = 0; page < 10; page += 1) {
@@ -69,6 +70,7 @@ describe('contact registry (PostgreSQL + real HTTP)', () => {
     const expected = [...contacts].sort((left, right) =>
       right.createdAt.getTime() - left.createdAt.getTime() || right.id.localeCompare(left.id));
     expect(rows.map(row => row.publicNumber)).toEqual(expected.map(item => `AIJ-${item.id}`));
+    expect(rows.map(row => row.company)).toEqual(expected.map(item => item.company));
     expect(new Set(rows.map(row => row.publicNumber)).size).toBe(45);
     for (const row of rows) {
       expect(row.chatAvailable).toBe(row.chatId === chatIds[0]);

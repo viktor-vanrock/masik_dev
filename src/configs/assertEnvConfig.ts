@@ -1,11 +1,23 @@
 import { ConfigService } from '@nestjs/config';
 import ms, { StringValue } from 'ms';
+import { assertQwenDimensions } from './embedding.config';
 import {
   AgentEnvType,
   EmbeddingEnvType,
   KafkaEnvType,
   RecommendationEnvType,
 } from './types';
+
+const assertHttpUrl = (value: string, message: string): void => {
+  try {
+    const url = new URL(value);
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) {
+      throw new Error();
+    }
+  } catch {
+    throw new Error(message);
+  }
+};
 
 const assertTrustedOrigin = (value: string): void => {
   let url: URL;
@@ -141,23 +153,24 @@ export function assertEnvConfig(configService: ConfigService): void {
       throw new Error('GIGACHAT_CREDENTIALS, GIGACHAT_AUTH_URL and GIGACHAT_SCOPE are required.');
     }
     for (const value of [embedding.url, embedding.authUrl]) {
-      try {
-        const url = new URL(value);
-        if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw new Error();
-      } catch {
-        throw new Error('GigaChat embedding and authorization URLs must be valid HTTP(S) URLs.');
-      }
+      assertHttpUrl(value, 'GigaChat embedding and authorization URLs must be valid HTTP(S) URLs.');
     }
     if (1024 !== embedding.dimensions || 1024 !== embedding.sourceDimensions) {
       throw new Error('GigaChat Embeddings-2 requires 1024 dimensions.');
     }
   }
 
-  if ('gigachat' !== embedding.provider && 1_536 !== embedding.dimensions) {
+  if ('qwen' === embedding.provider) {
+    if (!embedding.apiKey) throw new Error('EMBEDDING_API_KEY is required.');
+    assertHttpUrl(embedding.url, 'EMBEDDING_URL must be a valid HTTP(S) URL.');
+    assertQwenDimensions(embedding.dimensions, embedding.sourceDimensions);
+  }
+
+  if ('mock' === embedding.provider && 1_536 !== embedding.dimensions) {
     throw new Error('EMBEDDING_DIMENSIONS must be exactly 1536.');
   }
 
-  if ('gigachat' !== embedding.provider && 4_096 !== embedding.sourceDimensions) {
+  if ('mock' === embedding.provider && 4_096 !== embedding.sourceDimensions) {
     throw new Error('EMBEDDING_SOURCE_DIMENSIONS must be exactly 4096.');
   }
 

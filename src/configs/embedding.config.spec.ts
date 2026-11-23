@@ -1,4 +1,4 @@
-import embeddingConfig, { GIGACHAT_SEARCH_CONFIG } from './embedding.config';
+import embeddingConfig, { embeddingSpecId, GIGACHAT_SEARCH_CONFIG, QWEN3_SEARCH_CONFIG } from './embedding.config';
 import recommendationConfig from './recommendation.config';
 
 describe('released GigaChat search configuration', () => {
@@ -31,6 +31,37 @@ describe('released GigaChat search configuration', () => {
       authUrl: 'https://auth.example/oauth', credentials: 'gigachat-basic',
       scope: 'GIGACHAT_API_CORP', apiKey: '', queryInstruction: '',
     });
+  });
+
+  it('selects the Qwen model, size, URL and key from the existing embedding settings', () => {
+    Object.assign(process.env, {
+      EMBEDDING_PROVIDER: 'qwen',
+      EMBEDDING_URL: 'https://or.crbrcloud.ru/api/v1/',
+      EMBEDDING_API_KEY: 'gateway-key',
+      EMBEDDING_MODEL: 'qwen/qwen3-embedding-0.6b',
+      EMBEDDING_DIMENSIONS: '1024',
+      EMBEDDING_SPEC_ID: 'obsolete-spec',
+      RETRIEVAL_INSTRUCTION: 'old instruction',
+    });
+    expect(embeddingConfig()).toEqual({
+      ...QWEN3_SEARCH_CONFIG,
+      model: 'qwen/qwen3-embedding-0.6b',
+      dimensions: 1024,
+      sourceDimensions: 1024,
+      specId: 'openai:qwen-qwen3-embedding-0-6b:benchmark-test-document-v1:dim-1024:l2:whole-input-v1',
+      url: 'https://or.crbrcloud.ru/api/v1/embeddings',
+      apiKey: 'gateway-key',
+      credentials: '', authUrl: '', scope: '',
+    });
+    expect(embeddingSpecId('qwen/qwen3-embedding-8b', 4096)).toBe(
+      'openai:qwen-qwen3-embedding-8b:benchmark-test-document-v1:dim-4096:l2:whole-input-v1'
+    );
+  });
+
+  it('rejects an embedding size outside the supported range', () => {
+    process.env.EMBEDDING_PROVIDER = 'qwen';
+    process.env.EMBEDDING_DIMENSIONS = '16';
+    expect(() => embeddingConfig()).toThrow('EMBEDDING_DIMENSIONS');
   });
 
   it('keeps mock vectors explicitly isolated for local tests', () => {

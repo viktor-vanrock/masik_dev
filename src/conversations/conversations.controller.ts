@@ -4,11 +4,13 @@ import { AUTH_COOKIE_NAME } from '@/auth/cookie/authCookie';
 import { isBenchmarkCommandReceipt } from '@/benchmark-service/integration/benchmark-command-receipt.dto';
 import { CurrentUser } from '@/common/decorators/currentUser.decorator';
 import { PaginationDto } from '@/common/dtos/paginationDto.dto';
+import { Role } from '@/common/enums/role.enum';
 import { isFrozenConversation } from './conversation-access';
 import { ConversationResultService } from './conversation-result.service';
 import { presentConversationSpecification } from './conversation-specification';
 import { presentConversationTitle } from './conversation-title';
 import { ConversationsService } from './conversations.service';
+import { demoContactMaterial } from './demo-contact-material';
 import { SidebarPaginationDto } from './dto/sidebarPagination.dto';
 import { UpdateConversationDto } from './dto/updateConversation.dto';
 import { presentSourceTest } from './improvement-source';
@@ -125,7 +127,7 @@ export class ConversationsController {
   @Get(':id')
   @ApiOperation({
     summary: 'Get conversation by id',
-    description: 'Returns one owned conversation with full ordered message history, public specification and readOnly. readOnly is true when completed demo/improvement material cannot continue interview or generation.',
+    description: 'Returns one owned conversation with full ordered message history, public specification and readOnly. readOnly is true when completed demo/improvement material cannot continue interview or generation. contactRequestAvailable is true for a DEMO owner with saved prepared or completed constructed material; this does not enable interview or generation.',
   })
   async findById(
     @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
@@ -134,6 +136,7 @@ export class ConversationsController {
     const { agentContext, improvementSource, ...conversation } = await this.service.findByIdWithMessages(id, user);
     return { ...presentConversationTitle(conversation, agentContext),
       ...(presentSourceTest(improvementSource) ? { sourceTest: presentSourceTest(improvementSource) } : {}),
+      ...(Role.Demo === user.role && demoContactMaterial(conversation.status, agentContext) ? { contactRequestAvailable: true } : {}),
       readOnly: isFrozenConversation({ status: conversation.status, role: user.role, agentContext, improvementSource }),
       specification: presentConversationSpecification(agentContext, improvementSource) };
   }
