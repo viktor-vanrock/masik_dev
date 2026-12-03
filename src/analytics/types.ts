@@ -1,4 +1,5 @@
 import { AnalyticsEventType } from './analytics-event-type.enum';
+import type { TrackOracleEventDto } from './dto/track-oracle-event.dto';
 
 export type AnalyticsPeriodType = {
   from: Date;
@@ -35,6 +36,14 @@ export type AnalyticsCreatedEventType = {
 export type AnalyticsCounterByDayType = {
   date: string;
   type: AnalyticsEventType;
+  count: number;
+};
+
+export type OracleAnalyticsRow = {
+  action: TrackOracleEventDto['action'];
+  categoryId: TrackOracleEventDto['categoryId'];
+  scenarioId: string | null;
+  destination: NonNullable<TrackOracleEventDto['destination']> | null;
   count: number;
 };
 

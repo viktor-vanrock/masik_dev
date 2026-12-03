@@ -118,4 +118,88 @@ describe('Persistent individual Test improvement (PostgreSQL)', () => {
       .set('Cookie', cookie).set('Origin', E2E_ORIGIN).send({ isPinned: true }).expect(200);
     expect(await prisma.message.count({ where: { conversationId: id } })).toBe(0);
   });
+
+  it('confirms a recommendation once, closes the same chat and adds no messages', async () => {
+    const { id } = await prisma.conversation.create({ data: { userId: owner, status: 'awaiting_choice', intent: 'find_existing' } });
+    created.push(id);
+    const recommendation = await prisma.recommendation.create({ data: { conversationId: id, testId } });
+    const alternative = await prisma.recommendation.create({ data: { conversationId: id, testId: randomUUID() } });
+    const onAgent = jest.fn();
+    const params = { recommendationId: recommendation.id, userId: owner, action: 'confirm' as const, onAgent };
+    const results = await Promise.all([service.chooseRecommendation(params), service.chooseRecommendation(params)]);
+    for (const result of results) expect(result).toMatchObject({ conversationId: id, conversationStatus: 'completed', status: 'selected' });
+    await expect(service.chooseRecommendation({ ...params, recommendationId: alternative.id })).rejects.toMatchObject({ status: 409 });
+    await expect(service.chooseRecommendation({ ...params, action: 'modify' })).rejects.toMatchObject({ status: 409 });
+    expect(onAgent).not.toHaveBeenCalled();
+    expect(await prisma.message.count({ where: { conversationId: id } })).toBe(0);
+    const detail = await request(app.getHttpServer()).get(`/api/conversations/${id}`).set('Cookie', cookie).expect(200);
+    expect(detail.body).toMatchObject({ status: 'completed', readOnly: true });
+  });
+
+  it('moves into the trusted source flow in the same chat and fences off old requests', async () => {
+    const { id } = await prisma.conversation.create({ data: { userId: owner, status: 'active', intent: 'find_existing' } });
+    created.push(id);
+    const oldId = randomUUID();
+    await repository.createUserResponse({ id: oldId, userId: owner, conversationId: id, role: 'user', kind: 'text', content: 'Найди тест' });
+    const recommendation = await prisma.recommendation.create({ data: { conversationId: id, testId } });
+    const alternative = await prisma.recommendation.create({ data: { conversationId: id, testId: randomUUID() } });
+    let received!: (payload: unknown) => void;
+    const question = new Promise<unknown>((resolve) => { received = resolve; });
+    const params = { recommendationId: recommendation.id, userId: owner, action: 'modify' as const, onAgent: received };
+    await expect(service.chooseRecommendation({ ...params, userId: demo })).rejects.toMatchObject({ status: 404 });
+    const results = await Promise.all([service.chooseRecommendation(params), service.chooseRecommendation(params)]);
+    for (const result of results) expect(result).toMatchObject({ conversationId: id, conversationStatus: 'active', status: 'selected', sourceTest: { testId, revision: 7 } });
+    expect(await question).toMatchObject({ conversationId: id, content: { questionKey: 'modification_source',
+      label: 'Улучшаем тест «Source Test». Известные свойства уже добавлены в спецификацию. Что нужно изменить? Остальные свойства сохраним.',
+      options: [expect.objectContaining({ id: 'modify-difficulty' }), expect.anything(), expect.anything()] } });
+    await expect(service.chooseRecommendation({ ...params, action: 'confirm', recommendationId: alternative.id })).rejects.toMatchObject({ status: 409 });
+    await expect(service.chooseRecommendation({ ...params, recommendationId: alternative.id })).rejects.toMatchObject({ status: 409 });
+    await expect(service.updateAgentContext(id, { revision: 10, request_id: oldId, attempt: 1 })).rejects.toMatchObject({ status: 409 });
+    expect(await repository.createMessage({ conversationId: id, role: 'agent', kind: 'text', content: 'Устаревший ответ',
+      response: { requestId: oldId, attempt: 1 } })).toBeNull();
+    expect(await repository.findResponseState(id, oldId)).toMatchObject({ status: 'responded' });
+    const detail = await request(app.getHttpServer()).get(`/api/conversations/${id}`).set('Cookie', cookie).expect(200);
+    expect(detail.body).toMatchObject({ status: 'active', responseState: null, sourceTest: { testId }, specification: { scenario: 'modify' } });
+    expect(detail.body.messages.map(({ kind }: { kind: string }) => kind)).toEqual(['text', 'question']);
+    const workflow = (await service.getAgentContext(id)).workflow;
+    expect(workflow).toMatchObject({ mode: 'modify', fromRecommendation: true, source: { testId, revision: 7 } });
+    expect(workflow?.source).not.toHaveProperty('recommendation');
+  });
+
+  it('allows one of two competing choices in PostgreSQL', async () => {
+    const { id } = await prisma.conversation.create({ data: { userId: owner, status: 'active', intent: 'find_existing' } });
+    created.push(id);
+    const recommendation = await prisma.recommendation.create({ data: { conversationId: id, testId } });
+    const alternative = await prisma.recommendation.create({ data: { conversationId: id, testId: randomUUID() } });
+    const source = await improvements.loadPublishedSource(testId);
+    const outcomes = await Promise.allSettled([
+      repository.chooseRecommendation({ id: recommendation.id, conversationId: id, userId: owner, action: 'modify', source }),
+      repository.chooseRecommendation({ id: alternative.id, conversationId: id, userId: owner, action: 'confirm' }),
+    ]);
+    expect(outcomes.map(({ status }) => status).sort()).toEqual(['fulfilled', 'rejected']);
+    expect(await prisma.recommendation.count({ where: { conversationId: id, status: 'selected' } })).toBe(1);
+    expect(await prisma.message.count({ where: { conversationId: id } })).toBe(0);
+  });
+
+  it('accepts the first modification answer only after persisting the new question', async () => {
+    const { id } = await prisma.conversation.create({ data: { userId: owner, status: 'active', intent: 'find_existing' } });
+    created.push(id);
+    const oldId = randomUUID();
+    const input = { userId: owner, conversationId: id, role: 'user' as const, kind: 'text' as const, content: 'Измени сложность' };
+    await repository.createUserResponse({ ...input, id: oldId, content: 'Найди тест' });
+    const recommendation = await prisma.recommendation.create({ data: { conversationId: id, testId } });
+    await repository.chooseRecommendation({ id: recommendation.id, conversationId: id, userId: owner,
+      action: 'modify', source: await improvements.loadPublishedSource(testId) });
+
+    const response = { ...input, id: randomUUID(), expectedPhase: recommendation.id };
+    await expect(repository.createUserResponse(response)).rejects.toMatchObject({ status: 409 });
+    // The Factory carries forward its last revision from Redis after dropping the old search context.
+    await service.updateAgentContext(id, { revision: 12, request_id: null, attempt: null,
+      modification: { sourceTestId: testId, sourceRevision: 7 }, user_history: [] });
+    await expect(repository.createUserResponse(response)).rejects.toMatchObject({ status: 409 });
+    expect(await repository.findResponseState(id, response.id)).toBeNull();
+    await repository.createMessage({ conversationId: id, role: 'agent', kind: 'question', optionId: 'modification_source',
+      content: 'Что нужно изменить?' });
+    await expect(repository.createUserResponse(response)).resolves.toMatchObject({ created: true, responseState: { status: 'pending' } });
+  });
 });

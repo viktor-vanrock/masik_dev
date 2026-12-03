@@ -7,7 +7,9 @@ import {
   Message,
   MessageKind,
   Prisma,
+  Recommendation,
 } from '@/generated/prisma/client';
+import { ImprovementSource } from '../improvement-source';
 import { BriefProgress, ConversationResponseState } from '../response-state';
 import { ConversationWithMessages } from '../types';
 
@@ -75,7 +77,7 @@ export abstract class IConversationsRepository {
 
   abstract createMessage(data: CreateMessageInput): Promise<(Message & { responseState?: ConversationResponseState | null }) | null>;
 
-  abstract createUserResponse(data: CreateMessageInput & { id: string; userId: string }): Promise<{
+  abstract createUserResponse(data: CreateMessageInput & { id: string; userId: string; expectedPhase?: string | null }): Promise<{
     message: Message; responseState: ConversationResponseState; created: boolean;
   }>;
 
@@ -112,10 +114,9 @@ export abstract class IConversationsRepository {
     intent: ConversationIntent | null,
   ): Promise<Conversation>;
 
-  abstract completeWithRecommendation(
-    id: string,
-    testId: string,
-  ): Promise<boolean>;
+  abstract chooseRecommendation(params: {
+    id: string; conversationId: string; userId: string; action: 'confirm' | 'modify'; source?: ImprovementSource;
+  }): Promise<{ recommendation: Recommendation; conversation: Conversation; transitioned: boolean }>;
 
   abstract beginBenchmarkCreation(
     id: string,

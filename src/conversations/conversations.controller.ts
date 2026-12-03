@@ -137,7 +137,9 @@ export class ConversationsController {
     return { ...presentConversationTitle(conversation, agentContext),
       ...(presentSourceTest(improvementSource) ? { sourceTest: presentSourceTest(improvementSource) } : {}),
       ...(Role.Demo === user.role && demoContactMaterial(conversation.status, agentContext) ? { contactRequestAvailable: true } : {}),
-      readOnly: isFrozenConversation({ status: conversation.status, role: user.role, agentContext, improvementSource }),
+      readOnly: isFrozenConversation({
+        status: conversation.status, intent: conversation.intent, role: user.role, agentContext, improvementSource,
+      }),
       specification: presentConversationSpecification(agentContext, improvementSource) };
   }
 

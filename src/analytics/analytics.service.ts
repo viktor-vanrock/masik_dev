@@ -12,6 +12,7 @@ import { AnalyticsEventsQueryDto } from './dto/analytics-events-query.dto';
 import { AnalyticsTopQueryDto } from './dto/analytics-top-query.dto';
 import { TrackBenchmarkViewDto } from './dto/track-benchmark-view.dto';
 import { TrackCatalogEventDto } from './dto/track-catalog-event.dto';
+import { TrackOracleEventDto } from './dto/track-oracle-event.dto';
 import {
   IAnalyticsRepository,
 } from './repository/analytics.repository.interface';
@@ -123,6 +124,36 @@ export class AnalyticsService {
       },
       eventDate: this.toDateOnly(now),
     });
+  }
+
+  async trackOracleEvent(dto: TrackOracleEventDto): Promise<AnalyticsCreatedEventType> {
+    const { action, categoryId, scenarioId, destination, sessionId } = dto;
+    if ('category_select' === action ? scenarioId : !scenarioId?.startsWith(`scenario-final-${categoryId}-`)) {
+      throw new BadRequestException('Invalid scenario for the oracle action and category');
+    }
+    if (('catalog_open' === action) !== Boolean(destination)) {
+      throw new BadRequestException('Only catalog_open requires a destination');
+    }
+
+    return this.analyticsRepository.createEvent({
+      type: AnalyticsEventType.OracleInteraction,
+      sessionIdHash: this.hashNullable(sessionId),
+      metadata: {
+        action,
+        categoryId,
+        ...(scenarioId ? { scenarioId } : {}),
+        ...(destination ? { destination } : {}),
+      },
+      eventDate: this.toDateOnly(new Date()),
+    });
+  }
+
+  async getOracleOverview(query: AnalyticsDateRangeQueryDto) {
+    const period = this.resolvePeriod(query);
+    return {
+      period: { from: period.from.toISOString(), to: period.to.toISOString() },
+      rows: await this.analyticsRepository.findOracleInteractions(period),
+    };
   }
 
   async getOverview(

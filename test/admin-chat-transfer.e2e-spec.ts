@@ -10,7 +10,6 @@ import { ConversationsGateway } from '@/conversations/conversations.gateway';
 import { ConversationsService } from '@/conversations/conversations.service';
 import { IConversationsRepository } from '@/conversations/repository/conversations.repository.interface';
 import { PrismaService } from '@/prisma/prisma.service';
-import { IRecommendationsRepository } from '@/recommendations/repository/recommendations.repository.interface';
 import { E2E_ORIGIN } from './support/auth';
 import { createE2eApplication } from './support/create-e2e-application';
 import type { Socket } from 'socket.io';
@@ -254,16 +253,16 @@ describe('SUPERUSER conversation transfer (PostgreSQL + HTTP)', () => {
     app.get(ConversationsGateway).revokeConversationSubscribers(chat.id);
   });
 
-  it.each(['onSelectRecommendation', 'onRejectRecommendation'] as const)(
+  it.each(['onSelectRecommendation', 'onModifyRecommendation'] as const)(
     'rechecks ownership under the write lock when %s races with transfer', async (handler) => {
       const chat = await create();
       const recommendation = await prisma.recommendation.create({ data: { conversationId: chat.id, testId: randomUUID() } });
-      const repository = app.get(IRecommendationsRepository);
-      const original = repository.updatePendingStatus.bind(repository);
+      const repository = app.get(IConversationsRepository);
+      const original = repository.chooseRecommendation.bind(repository);
       let reached!: () => void, release!: () => void;
       const paused = new Promise<void>(resolve => { reached = resolve; });
       const resumed = new Promise<void>(resolve => { release = resolve; });
-      const update = jest.spyOn(repository, 'updatePendingStatus').mockImplementationOnce(async (...args) => {
+      const update = jest.spyOn(repository, 'chooseRecommendation').mockImplementationOnce(async (...args) => {
         reached(); await resumed; return original(...args);
       });
       const emit = jest.fn();
@@ -272,7 +271,7 @@ describe('SUPERUSER conversation transfer (PostgreSQL + HTTP)', () => {
         { recommendationId: recommendation.id });
       await paused;
       try { await transfer(chat.id, other).expect(201); } finally { release(); }
-      await selecting; update.mockRestore();
+      expect(await selecting).toEqual({ ok: false, message: 'Conversation was not found' }); update.mockRestore();
       expect((await prisma.recommendation.findUniqueOrThrow({ where: { id: recommendation.id } })).status).toBe('pending');
       expect(emit).toHaveBeenCalledWith('error', expect.objectContaining({ message: expect.any(String) }));
       expect(await prisma.message.count({ where: { conversationId: chat.id } })).toBe(0);

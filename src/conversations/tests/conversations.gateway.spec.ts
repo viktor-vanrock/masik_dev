@@ -5,7 +5,6 @@ import { ConversationsGateway } from '../conversations.gateway';
 import type { ConversationsService } from '../conversations.service';
 import type { WsJwtAuthGuard } from '@/auth/jwt/ws-jwt-auth.guard';
 import type { RequestUser } from '@/common/types/request.type';
-import type { RecommendationsService } from '@/recommendations/recommendations.service';
 import type { Socket } from 'socket.io';
 
 type TestableGateway = {
@@ -27,7 +26,6 @@ describe('ConversationsGateway socket ownership', () => {
     currentOwnerId.mockResolvedValue('owner');
     gateway = new ConversationsGateway(
       service,
-      {} as RecommendationsService,
       {} as WsJwtAuthGuard
     );
   });
@@ -139,82 +137,45 @@ describe('ConversationsGateway socket ownership', () => {
   });
 });
 
-describe('ConversationsGateway recommendation ownership', () => {
-  const findByIdForUser = jest.fn();
-  const updateStatus = jest.fn();
-  const acceptRecommendation = jest.fn();
-  const startBenchmarkCreation = jest.fn();
+describe('ConversationsGateway recommendation choices', () => {
+  const chooseRecommendation = jest.fn();
   const sendUserMessage = jest.fn();
-  const recommendations = {
-    findByIdForUser,
-    updateStatus,
-  } as unknown as RecommendationsService;
+  const user = { id: 'staff-user-id', username: 'staff', role: Role.Admin } as RequestUser;
   const service = {
-    acceptRecommendation,
-    startBenchmarkCreation,
-    sendUserMessage,
-    currentOwnerId: jest.fn().mockResolvedValue('staff-user-id'),
+    chooseRecommendation, sendUserMessage, currentOwnerId: jest.fn().mockResolvedValue(user.id),
   } as unknown as ConversationsService;
-  const user = {
-    id: 'staff-user-id',
-    username: 'staff',
-    role: Role.Admin,
-  } as RequestUser;
-  let gateway: ConversationsGateway;
-  let client: Socket;
-  let emit: jest.Mock;
+  const gateway = new ConversationsGateway(service, {} as WsJwtAuthGuard);
+  const emit = jest.fn();
+  const client = { id: 'socket-1', emit, data: { user } } as unknown as Socket;
 
   beforeEach(() => {
     jest.clearAllMocks();
-    gateway = new ConversationsGateway(
-      service,
-      recommendations,
-      {} as WsJwtAuthGuard
-    );
-    emit = jest.fn();
-    client = { id: 'socket-1', emit, data: { user } } as unknown as Socket;
+    (gateway as unknown as TestableGateway).subscribers.clear();
   });
 
-  it.each(['onSelectRecommendation', 'onRejectRecommendation'] as const)(
-    '%s rejects another user\'s recommendation before changing anything',
+  it.each(['onSelectRecommendation', 'onModifyRecommendation'] as const)(
+    '%s returns an error acknowledgement without binding another user’s conversation',
     async (handler) => {
-      findByIdForUser.mockRejectedValue(
-        new NotFoundException('Recommendation was not found')
-      );
-
-      await gateway[handler](client, user, {
-        recommendationId: 'other-user-recommendation',
-      });
-
-      expect(findByIdForUser).toHaveBeenCalledWith(
-        'other-user-recommendation',
-        user.id
-      );
-      expect(updateStatus).not.toHaveBeenCalled();
-      expect(acceptRecommendation).not.toHaveBeenCalled();
-      expect(startBenchmarkCreation).not.toHaveBeenCalled();
-      expect(emit).toHaveBeenCalledWith(WsEvent.Error, {
-        message: 'Recommendation was not found',
-      });
+      chooseRecommendation.mockRejectedValueOnce(new NotFoundException('Recommendation was not found'));
+      const result = await gateway[handler](client, user, { recommendationId: 'other-user-recommendation' });
+      expect(result).toEqual({ ok: false, message: 'Recommendation was not found' });
+      expect(emit).toHaveBeenCalledWith(WsEvent.Error, { message: 'Recommendation was not found' });
+      expect((gateway as unknown as TestableGateway).subscribers.size).toBe(0);
     }
   );
 
   it.each([
-    ['onSelectRecommendation', 'recommendation_selected'],
-    ['onRejectRecommendation', 'recommendation_rejected'],
-  ] as const)('%s forwards one canonical action and preserves the active chat', async (handler, kind) => {
-    const recommendation = { id: 'rec', conversationId: 'chat', testId: 'remote-test' };
-    findByIdForUser.mockResolvedValue(recommendation);
-    updateStatus.mockResolvedValueOnce({ recommendation, transitioned: true })
-      .mockResolvedValueOnce({ recommendation, transitioned: false });
-    await gateway[handler](client, user, { recommendationId: 'rec' });
-    await gateway[handler](client, user, { recommendationId: 'rec' });
-    expect(sendUserMessage).toHaveBeenCalledTimes(1);
-    expect(sendUserMessage).toHaveBeenCalledWith(expect.objectContaining({
-      conversationId: 'chat', userId: user.id, kind, value: 'remote-test',
-    }));
-    expect(acceptRecommendation).not.toHaveBeenCalled();
-    expect(startBenchmarkCreation).not.toHaveBeenCalled();
+    ['onSelectRecommendation', 'confirm', 'completed'],
+    ['onModifyRecommendation', 'modify', 'active'],
+    ['onRejectRecommendation', 'modify', 'active'],
+  ] as const)('%s broadcasts the persisted choice and does not send a user message', async (handler, action, conversationStatus) => {
+    const recommendation = { id: 'rec', recommendationId: 'rec', conversationId: 'chat', status: 'selected', conversationStatus };
+    chooseRecommendation.mockResolvedValueOnce(recommendation);
+    const result = await gateway[handler](client, user, { recommendationId: 'rec' });
+    expect(chooseRecommendation).toHaveBeenCalledWith(expect.objectContaining({ recommendationId: 'rec', userId: user.id, action }));
+    expect(emit).toHaveBeenCalledWith(WsEvent.RecommendationUpdated, recommendation);
+    expect(result).toEqual({ ok: true, ...recommendation });
+    expect(sendUserMessage).not.toHaveBeenCalled();
   });
 });
 
@@ -228,7 +189,7 @@ it('delivers Factory explanations unchanged with canonical test IDs', async () =
     executeRecommendationRequest: jest.fn().mockResolvedValue(result),
     currentOwnerId: jest.fn().mockResolvedValue('owner'),
   } as unknown as ConversationsService;
-  const gateway = new ConversationsGateway(service, {} as RecommendationsService, {} as WsJwtAuthGuard);
+  const gateway = new ConversationsGateway(service, {} as WsJwtAuthGuard);
   const emit = jest.fn();
   const client = { id: 'socket-id', emit, data: { user: { id: 'owner' } } } as unknown as Socket;
   await gateway.onRequestRecommendations(client, { id: 'owner' } as RequestUser, {

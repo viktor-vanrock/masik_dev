@@ -36,7 +36,7 @@ import { IAgentService } from './agent/agent.service.interface';
 import { isImportedDemoContext } from './conversation-access';
 import { ConversationImprovementService } from './conversation-improvement.service';
 import { DemoRequest, presentDemoRequest } from './demo-request';
-import { improvementSource, presentSourceTest } from './improvement-source';
+import { ImprovementSource, improvementSource, presentSourceTest } from './improvement-source';
 import { AgentMockService } from './mock/agent.mock.service';
 import { CreateMessageInput, IConversationsRepository } from './repository/conversations.repository.interface';
 import { ConversationResponseState, latestResponseState, messageResponseState } from './response-state';
@@ -61,6 +61,11 @@ import {
 
 export type { AgentMessageHandler } from './types';
 
+export type RecommendationChoice = Pick<StartChatParams, 'userId' | 'onAgent' | 'onHypotheses' | 'onResponseState'> & {
+  recommendationId: string;
+  action: 'confirm' | 'modify';
+};
+
 /**
  * Бизнес логика чата.
  * - persist в БД
@@ -72,7 +77,7 @@ export class ConversationsService implements OnModuleDestroy {
   private readonly logger = new Logger(ConversationsService.name);
 
   /** Local session identity prevents queued output from closing a replacement transport. */
-  private readonly activeSessions = new Map<string, symbol>();
+  private readonly activeSessions = new Map<string, { token: symbol; phase: string | null }>();
   private readonly responseStateHandlers = new Map<string, ResponseStateHandler>();
   private readonly ownershipOperations = new Map<string, Set<symbol>>();
   /**
@@ -85,6 +90,7 @@ export class ConversationsService implements OnModuleDestroy {
     string,
     Promise<void>
   >();
+  private readonly recommendationTransitions = new Map<string, Promise<unknown>>();
 
   constructor(
     @Inject(IConversationsRepository)
@@ -190,7 +196,7 @@ export class ConversationsService implements OnModuleDestroy {
       ...conversation,
       ...(demoRequest ? { demoRequest } : {}),
       ...(conversation.catalogSubmission ? { resultTestId: conversation.catalogSubmission.testId } : {}),
-      responseState: latestResponseState(conversation.messages),
+      responseState: latestResponseState(this.currentPhaseMessages(conversation)),
       messages: conversation.messages.map((message) => ({
         ...message,
         options: messageResponseState(message) ? null : presentTestTargetObject(message.options),
@@ -264,12 +270,18 @@ export class ConversationsService implements OnModuleDestroy {
     }
   }
 
-  async getAgentContext(id: string) {
+  async getAgentContext(id: string): Promise<{
+    context: Prisma.JsonValue | null;
+    executionMode: 'execute' | 'prepare_only';
+    workflow?: { mode: 'modify'; source: Omit<ImprovementSource, 'recommendation'>; fromRecommendation?: true };
+  }> {
     const conversation = await this.repository.getAgentContext(id);
     if (!conversation) throw new NotFoundException(`Conversation "${id}" was not found`);
-    const source = improvementSource(conversation.improvementSource);
-    return { context: conversation.agentContext ?? null, executionMode: conversation.executionMode,
-      ...(source ? { workflow: { mode: 'modify' as const, source } } : {}) };
+    const workflow = improvementSource(conversation.improvementSource);
+    const result = { context: conversation.agentContext ?? null, executionMode: conversation.executionMode };
+    if (!workflow) return result;
+    const { recommendation, ...source } = workflow;
+    return { ...result, workflow: { mode: 'modify', source, ...(recommendation ? { fromRecommendation: true } : {}) } };
   }
 
   async updateAgentContext(id: string, context: Prisma.InputJsonObject) {
@@ -314,7 +326,9 @@ export class ConversationsService implements OnModuleDestroy {
 
       const conversationId = conversation.id;
 
-      if (await this.repository.isFrozen(conversationId, params.userId)) {
+      const frozen = await this.repository.isFrozen(conversationId, params.userId);
+      operation?.assertCurrent();
+      if (frozen) {
         this.closeSession(conversationId);
         return conversationId;
       }
@@ -323,27 +337,35 @@ export class ConversationsService implements OnModuleDestroy {
         return conversationId;
       }
 
+      const phase = this.recommendationPhase(conversation);
+      const active = this.activeSessions.get(conversationId);
+      if (active && active.phase !== phase) this.closeSession(conversationId);
       const wasActive = this.activeSessions.has(conversationId);
       const detail = wasActive ? null : await this.repository.findByIdWithMessages(conversationId, params.userId);
       if (!wasActive && !detail) throw new NotFoundException('Conversation was not found');
-      if ('failed' === latestResponseState(detail?.messages ?? [])?.status) return conversationId;
+      if (detail && 'failed' === latestResponseState(this.currentPhaseMessages(detail))?.status) return conversationId;
       operation?.assertCurrent();
       if (wasActive) {
-        this.openSession(conversationId, params.onAgent, params.onHypotheses);
+        this.openSession(conversationId, params.onAgent, params.onHypotheses, phase);
         if (params.onResponseState) this.responseStateHandlers.set(conversationId, params.onResponseState);
         return conversationId;
       }
 
       const history = await this.buildHistory(conversationId, params.userId, detail);
       operation?.assertCurrent();
-      this.openSession(conversationId, params.onAgent, params.onHypotheses);
+      const current = detail ?? conversation;
+      const currentPhase = this.recommendationPhase(current);
+      const alreadyOpened = this.activeSessions.get(conversationId)?.phase === currentPhase;
+      this.openSession(conversationId, params.onAgent, params.onHypotheses, currentPhase);
       if (params.onResponseState) this.responseStateHandlers.set(conversationId, params.onResponseState);
+      if (alreadyOpened) return conversationId;
       const initPayload: AgentInitPayload = {
         type: 'init',
         conversationId,
-        intent: conversation.intent,
+        intent: current.intent,
         history,
         resume: false,
+        ...this.mockSource(current),
       };
 
       this.agent.send(conversationId, initPayload);
@@ -420,6 +442,7 @@ export class ConversationsService implements OnModuleDestroy {
       }
     }
 
+    const phase = this.recommendationPhase(conversation);
     const accepted = await this.repository.createUserResponse({
       id: params.requestId ?? randomUUID(), userId: params.userId,
       conversationId: params.conversationId,
@@ -428,20 +451,27 @@ export class ConversationsService implements OnModuleDestroy {
       content: persistedContent,
       optionId: persistedOptionId,
       options: null,
+      expectedPhase: phase,
     });
+    const active = this.activeSessions.get(params.conversationId);
+    if (active?.phase && active.phase !== phase) return;
     (params.onResponseState ?? this.responseStateHandlers.get(params.conversationId))?.({
       conversationId: params.conversationId, responseState: accepted.responseState,
     });
     if (!accepted.created) return;
 
-    if (params.onResponseState) this.responseStateHandlers.set(params.conversationId, params.onResponseState);
     try {
-      if (!this.activeSessions.has(params.conversationId)) {
-        this.openSession(params.conversationId, params.onAgent, params.onHypotheses);
+      const needsInit = this.activeSessions.get(params.conversationId)?.phase !== phase;
+      if (needsInit) this.closeSession(params.conversationId);
+      if (params.onResponseState) this.responseStateHandlers.set(params.conversationId, params.onResponseState);
+      if (needsInit) {
+        this.openSession(params.conversationId, params.onAgent, params.onHypotheses, phase);
+        const session = this.activeSessions.get(params.conversationId);
         const history = await this.buildHistory(params.conversationId, params.userId);
+        if (this.activeSessions.get(params.conversationId) !== session) return;
         this.agent.send(params.conversationId, {
           type: 'init', conversationId: params.conversationId, intent: conversation.intent,
-          history: history.filter((entry) => entry.id !== accepted.message.id), resume: false,
+          history: history.filter((entry) => entry.id !== accepted.message.id), resume: false, ...this.mockSource(conversation),
         });
       }
     } catch (error) {
@@ -476,9 +506,9 @@ export class ConversationsService implements OnModuleDestroy {
       const detail = await this.repository.findByIdWithMessages(params.conversationId, params.userId);
       if (!detail) throw new NotFoundException('Conversation was not found');
       const history = await this.buildHistory(params.conversationId, params.userId, detail);
-      this.openSession(params.conversationId, params.onAgent, params.onHypotheses);
+      this.openSession(params.conversationId, params.onAgent, params.onHypotheses, this.recommendationPhase(detail));
       init = { type: 'init', conversationId: params.conversationId, intent: detail.intent, history,
-        resume: true, requestId: params.userMessageId, attempt: accepted.responseState.attempt };
+        resume: true, requestId: params.userMessageId, attempt: accepted.responseState.attempt, ...this.mockSource(detail) };
     } catch (error) {
       await this.failUndispatchedResponse(params.conversationId, accepted.responseState, error);
       return;
@@ -520,13 +550,14 @@ export class ConversationsService implements OnModuleDestroy {
 
       const history = await this.buildHistory(params.conversationId, params.userId);
       operation.assertCurrent();
-      this.openSession(params.conversationId, params.onAgent, params.onHypotheses);
+      this.openSession(params.conversationId, params.onAgent, params.onHypotheses, this.recommendationPhase(conversation));
 
       const initPayload: AgentInitPayload = {
         type: 'init',
         conversationId: params.conversationId,
         intent: conversation.intent,
         history,
+        ...this.mockSource(conversation),
       };
 
       this.logger.log(
@@ -537,15 +568,46 @@ export class ConversationsService implements OnModuleDestroy {
     } finally { operation.release(); }
   }
 
-  async acceptRecommendation(
-    conversationId: string,
-    testId: string
-  ): Promise<void> {
-    await this.repository.completeWithRecommendation(
-      conversationId,
-      testId
-    );
-    this.closeSession(conversationId);
+  async chooseRecommendation(params: RecommendationChoice) {
+    const recommendation = await this.recommendationsService.findByIdForUser(params.recommendationId, params.userId);
+    const conversationId = recommendation.conversationId;
+    const previous = this.recommendationTransitions.get(conversationId) ?? Promise.resolve();
+    const transition = previous.catch(() => undefined).then(async () => {
+      let source;
+      if ('modify' === params.action) {
+        const conversation = await this.repository.findById(conversationId, params.userId);
+        if (!conversation) throw new NotFoundException('Conversation was not found');
+        if (!conversation.improvementSource && ('active' === conversation.status || 'awaiting_choice' === conversation.status)) {
+          if (!this.improvements) throw new BadRequestException('Improvement workflow is unavailable');
+          source = await this.improvements.loadPublishedSource(recommendation.testId);
+        }
+      }
+      const choice = await this.repository.chooseRecommendation({
+        id: recommendation.id, conversationId, userId: params.userId, action: params.action, source,
+      });
+      if (choice.transitioned) {
+        this.ownershipOperations.delete(conversationId);
+        this.closeSession(conversationId);
+      }
+      const sourceTest = presentSourceTest(choice.conversation.improvementSource);
+      if (sourceTest && 'active' === choice.conversation.status) {
+        try {
+          await this.startChat({ ...params, conversationId });
+        } catch (error) {
+          this.logger.error(`Failed to start recommendation improvement in conversation "${conversationId}": ${String(error)}`);
+          params.onAgent({ type: AgentMessageType.Error, isFinal: true, conversationId,
+            content: { message: 'Не удалось открыть интервью. Откройте чат снова, чтобы продолжить.' } });
+        }
+      }
+      return { ...choice.recommendation, recommendationId: recommendation.id,
+        conversationStatus: choice.conversation.status, ...(sourceTest ? { sourceTest } : {}) };
+    });
+    this.recommendationTransitions.set(conversationId, transition);
+    try {
+      return await transition;
+    } finally {
+      if (this.recommendationTransitions.get(conversationId) === transition) this.recommendationTransitions.delete(conversationId);
+    }
   }
 
   async startBenchmarkCreation(
@@ -604,11 +666,13 @@ export class ConversationsService implements OnModuleDestroy {
       }
     }
 
-    const wasActive = this.activeSessions.has(params.conversationId);
+    const phase = this.recommendationPhase(conversation);
+    const wasActive = this.activeSessions.get(params.conversationId)?.phase === phase;
     this.openSession(
       params.conversationId,
       params.onAgent,
-      params.onHypotheses
+      params.onHypotheses,
+      phase
     );
     if (wasActive && ConversationIntent.create_new === conversation.intent) {
       return;
@@ -620,6 +684,7 @@ export class ConversationsService implements OnModuleDestroy {
       conversationId: params.conversationId,
       intent: ConversationIntent.create_new,
       history,
+      ...this.mockSource(conversation),
     });
     if (transitioned) {
       if (params.rejectedTestId) {
@@ -657,7 +722,7 @@ export class ConversationsService implements OnModuleDestroy {
 
   /** Корректно закрыть сессию (по disconnect или isFinal). */
   closeSession(conversationId: string, expectedSession?: symbol): void {
-    if (expectedSession && this.activeSessions.get(conversationId) !== expectedSession) return;
+    if (expectedSession && this.activeSessions.get(conversationId)?.token !== expectedSession) return;
     this.responseStateHandlers.delete(conversationId);
     if (!this.activeSessions.has(conversationId)) return;
     this.agent.close(conversationId);
@@ -679,9 +744,12 @@ export class ConversationsService implements OnModuleDestroy {
   private openSession(
     conversationId: string,
     onAgent: AgentMessageHandler,
-    onHypotheses?: HypothesesGeneratedHandler
+    onHypotheses?: HypothesesGeneratedHandler,
+    phase: string | null = null
   ): void {
-    const session = this.activeSessions.get(conversationId) ?? Symbol(conversationId);
+    const active = this.activeSessions.get(conversationId);
+    if (active && active.phase !== phase) this.closeSession(conversationId);
+    const session = this.activeSessions.get(conversationId)?.token ?? Symbol(conversationId);
     const subscribe = (payload: AgentMessagePayload): void => {
       const previous = this.messageProcessing.get(conversationId) ??
         Promise.resolve();
@@ -712,7 +780,7 @@ export class ConversationsService implements OnModuleDestroy {
 
     this.agent.connect(conversationId);
     this.agent.onMessage(conversationId, subscribe);
-    this.activeSessions.set(conversationId, session);
+    this.activeSessions.set(conversationId, { token: session, phase });
   }
 
   private async handleAgentMessage(
@@ -724,7 +792,7 @@ export class ConversationsService implements OnModuleDestroy {
   ): Promise<void> {
     try {
       // Ignore stale frames from a transport that has already been closed.
-      if (this.activeSessions.get(conversationId) !== session) return;
+      if (this.activeSessions.get(conversationId)?.token !== session) return;
       let responseState: ConversationResponseState | null = null;
       if (payload.requestId && payload.attempt) {
         responseState = await this.repository.findResponseState(conversationId, payload.requestId);
@@ -736,7 +804,7 @@ export class ConversationsService implements OnModuleDestroy {
         if (payload.content.stage) {
           const saved = await this.repository.updateResponseProgress(conversationId, payload.requestId, payload.attempt,
             { stage: payload.content.stage, message: payload.content.message });
-          if (saved && this.activeSessions.get(conversationId) === session) this.responseStateHandlers.get(conversationId)?.({
+          if (saved && this.activeSessions.get(conversationId)?.token === session) this.responseStateHandlers.get(conversationId)?.({
             conversationId, responseState: saved,
           });
         } else onAgent({ ...payload, conversationId });
@@ -756,7 +824,7 @@ export class ConversationsService implements OnModuleDestroy {
           }
           return;
         }
-        if (this.activeSessions.get(conversationId) !== session) return;
+        if (this.activeSessions.get(conversationId)?.token !== session) return;
         if (!payload.requestId) {
           onAgent({ ...payload, conversationId, content: { message: 'Соединение с сервисом ответов прервано.' } });
         }
@@ -771,7 +839,7 @@ export class ConversationsService implements OnModuleDestroy {
           id: payload.eventId, conversationId, role: MessageRole.agent,
           kind: MessageKind.text, content: payload.content.label, options: null,
         });
-        if (!saved || this.activeSessions.get(conversationId) !== session) return;
+        if (!saved || this.activeSessions.get(conversationId)?.token !== session) return;
         if (payload.eventId) this.agent.acknowledgeMessage?.(conversationId, payload.eventId);
         onAgent({ ...payload, id: saved.id, conversationId });
       } else if (AgentMessageType.Recommendations === payload.type) {
@@ -780,10 +848,11 @@ export class ConversationsService implements OnModuleDestroy {
           kind: MessageKind.text, content: payload.content.label,
           options: { kind: 'recommendations', benchmarks: payload.content.benchmarks },
         });
-        if (!saved || this.activeSessions.get(conversationId) !== session) return;
+        if (!saved || this.activeSessions.get(conversationId)?.token !== session) return;
         const testIds = [...new Set(payload.content.benchmarks.map(({ testId }) => testId))];
         const createdRecommendations = testIds.length
           ? await this.recommendationsService.createMany({ conversationId, testIds }) : [];
+        if (this.activeSessions.get(conversationId)?.token !== session) return;
         const recommendations = testIds.flatMap((testId) =>
           createdRecommendations.filter((recommendation) => recommendation.testId === testId)
         );
@@ -800,7 +869,7 @@ export class ConversationsService implements OnModuleDestroy {
           options: payload.content.options ?? null,
           interviewState: payload.content.interviewState ?? null,
         });
-        if (!saved || this.activeSessions.get(conversationId) !== session) return;
+        if (!saved || this.activeSessions.get(conversationId)?.token !== session) return;
 
         if (payload.eventId) this.agent.acknowledgeMessage?.(conversationId, payload.eventId);
         onAgent({ ...payload, id: saved.id, conversationId });
@@ -823,7 +892,7 @@ export class ConversationsService implements OnModuleDestroy {
               : {}),
           },
         });
-        if (!saved || this.activeSessions.get(conversationId) !== session) return;
+        if (!saved || this.activeSessions.get(conversationId)?.token !== session) return;
 
         if (payload.eventId) this.agent.acknowledgeMessage?.(conversationId, payload.eventId);
         onAgent({ ...payload, id: saved.id, conversationId });
@@ -837,7 +906,7 @@ export class ConversationsService implements OnModuleDestroy {
           optionId: null,
           options: { testId: payload.content.testId },
         });
-        if (!saved || this.activeSessions.get(conversationId) !== session) return;
+        if (!saved || this.activeSessions.get(conversationId)?.token !== session) return;
 
         const generation = await this.hypothesesService.createGeneration({
           conversationId,
@@ -850,7 +919,7 @@ export class ConversationsService implements OnModuleDestroy {
         onAgent({ ...payload, id: saved.id, conversationId });
       }
     } catch (error) {
-      if (this.activeSessions.get(conversationId) !== session) return;
+      if (this.activeSessions.get(conversationId)?.token !== session) return;
       if (error instanceof NotFoundException) {
         this.closeSession(conversationId, session);
         return;
@@ -944,13 +1013,14 @@ export class ConversationsService implements OnModuleDestroy {
     const conversation = detail ?? await this.repository.findByIdWithMessages(conversationId, userId);
     if (!conversation) throw new NotFoundException('Conversation was not found');
 
+    const requests = improvementSource(conversation.improvementSource)?.recommendation ? [] : conversation.recommendationRequests;
     return [
-      ...conversation.messages.map((message: Message) => ({
+      ...this.currentPhaseMessages(conversation).map((message: Message) => ({
         createdAt: message.createdAt,
         stableId: message.id,
         entry: { ...this.toHistoryEntry(message), id: message.id },
       })),
-      ...conversation.recommendationRequests.map((request) => ({
+      ...requests.map((request) => ({
         createdAt: request.createdAt,
         stableId: request.id,
         entry: {
@@ -968,6 +1038,22 @@ export class ConversationsService implements OnModuleDestroy {
           left.stableId.localeCompare(right.stableId)
       )
       .map(({ entry }) => entry);
+  }
+
+  private currentPhaseMessages(conversation: ConversationWithMessages): Message[] {
+    const phase = improvementSource(conversation.improvementSource)?.recommendation;
+    if (!phase) return conversation.messages;
+    const startedAt = Date.parse(phase.startedAt);
+    return conversation.messages.filter(({ createdAt }) => createdAt.getTime() >= startedAt);
+  }
+
+  private recommendationPhase(conversation: Conversation): string | null {
+    return improvementSource(conversation.improvementSource)?.recommendation?.id ?? null;
+  }
+
+  private mockSource(conversation: Conversation): Pick<AgentInitPayload, 'mockSource'> {
+    const source = this.agent instanceof AgentMockService ? improvementSource(conversation.improvementSource) : null;
+    return source ? { mockSource: source } : {};
   }
 
   private toHistoryEntry(m: Message): HistoryEntry {

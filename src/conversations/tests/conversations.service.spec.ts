@@ -37,7 +37,7 @@ describe('ConversationsService recommendation/interviewer boundary', () => {
     retryResponse: jest.fn(),
     findResponseState: jest.fn(),
     updateResponseProgress: jest.fn(),
-    completeWithRecommendation: jest.fn(),
+    chooseRecommendation: jest.fn(),
     beginBenchmarkCreation: jest.fn(),
     getAgentContext: jest.fn(),
     updateAgentContext: jest.fn(),
@@ -52,7 +52,8 @@ describe('ConversationsService recommendation/interviewer boundary', () => {
   const recommendationRequests = {} as RecommendationRequestsService;
   const hypotheses = {} as HypothesesService;
   const createMany = jest.fn();
-  const recommendations = { createMany } as unknown as RecommendationsService;
+  const findByIdForUser = jest.fn();
+  const recommendations = { createMany, findByIdForUser } as unknown as RecommendationsService;
   let service: ConversationsService;
 
   beforeEach(() => {
@@ -63,7 +64,6 @@ describe('ConversationsService recommendation/interviewer boundary', () => {
       responseState: { requestId: input.id, userMessageId: input.id, status: 'pending', attempt: 1, error: null,
         updatedAt: new Date().toISOString() },
     }));
-    repository.completeWithRecommendation.mockResolvedValue(true);
     service = new ConversationsService(
       repository,
       agent,
@@ -379,6 +379,39 @@ describe('ConversationsService recommendation/interviewer boundary', () => {
     }));
   });
 
+  it('keeps the new transport when an old startChat resumes after modification', async () => {
+    const original = conversationRecord({ intent: ConversationIntent.find_existing });
+    let finishFrozen!: (frozen: boolean) => void;
+    const frozen = new Promise<boolean>((resolve) => { finishFrozen = resolve; });
+    let enterFrozen!: () => void;
+    const reading = new Promise<void>((resolve) => { enterFrozen = resolve; });
+    repository.findById.mockResolvedValue(original);
+    repository.isFrozen.mockImplementationOnce(() => {
+      enterFrozen();
+      return frozen;
+    });
+    const params = { userId: original.userId, conversationId: original.id, onAgent: jest.fn() };
+    const stale = expect(service.startChat(params)).rejects.toMatchObject({ status: 404 });
+    await reading;
+
+    const recommendation = { id: 'recommendation', conversationId: original.id, testId: 'source' };
+    const modified = { ...original, intent: ConversationIntent.create_new, improvementSource: {
+      testId: 'source', name: 'Source', revision: 1, specification: {}, examples: [],
+      recommendation: { id: recommendation.id, startedAt: original.createdAt.toISOString() },
+    } };
+    findByIdForUser.mockResolvedValueOnce(recommendation);
+    repository.findById.mockResolvedValue(modified);
+    repository.findByIdWithMessages.mockResolvedValue({ ...modified, messages: [], recommendations: [], recommendationRequests: [] });
+    repository.chooseRecommendation.mockResolvedValueOnce({ transitioned: true, conversation: modified, recommendation });
+    await service.chooseRecommendation({ ...params, recommendationId: recommendation.id, action: 'modify' });
+    finishFrozen(false);
+    await stale;
+
+    expect(agent.send).toHaveBeenCalledTimes(1);
+    expect(agent.send).toHaveBeenCalledWith(original.id, expect.objectContaining({ type: 'init', intent: 'create_new' }));
+    expect(agent.close).not.toHaveBeenCalled();
+  });
+
   it('preserves selection explanations and canonical test identity in owner history', async () => {
     const conversation = conversationRecord();
     repository.findByIdWithMessages.mockResolvedValue({ ...conversation, messages: [],
@@ -566,17 +599,6 @@ describe('ConversationsService recommendation/interviewer boundary', () => {
     );
     expect(agent.connect).toHaveBeenCalledTimes(1);
     expect(agent.send).toHaveBeenCalledTimes(2);
-  });
-
-  it('delegates recommendation completion to one atomic repository action', async () => {
-    await service.acceptRecommendation('conversation-id', 'benchmark-id');
-
-    expect(repository.completeWithRecommendation).toHaveBeenCalledWith(
-      'conversation-id',
-      'benchmark-id'
-    );
-    expect(repository.createMessage).not.toHaveBeenCalled();
-    expect(repository.updateStatus).not.toHaveBeenCalled();
   });
 
   it('does not reconnect Interviewer for a conversation owned by another user', async () => {

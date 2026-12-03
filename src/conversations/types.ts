@@ -3,6 +3,7 @@ import { Prisma, Recommendation } from '@/generated/prisma/client';
 import { HypothesisGenerationWithHypotheses } from '@/hypotheses/types';
 import { RecommendationResultNotification } from '@/recommendations/types';
 import { BriefProgress, ConversationResponseState } from './response-state';
+import type { ImprovementSource } from './improvement-source';
 
 export const conversationFullInclude = {
   messages: {
@@ -132,6 +133,7 @@ export type AgentInitPayload = {
   resume?: boolean;
   requestId?: string;
   attempt?: number;
+  mockSource?: ImprovementSource;
 };
 
 export type AgentClientMessagePayload = {

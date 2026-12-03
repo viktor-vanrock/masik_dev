@@ -11,6 +11,7 @@ import {
   AnalyticsPeriodType,
   BenchmarkTestViewsStatType,
   BenchmarkViewsStatType,
+  OracleAnalyticsRow,
 } from '../types';
 import { AnalyticsBenchmarkReferenceService } from './analytics-benchmark-reference.service';
 import { IAnalyticsRepository } from './analytics.repository.interface';
@@ -202,6 +203,22 @@ export class AnalyticsRepository implements IAnalyticsRepository {
         views: row._count._all,
       };
     });
+  }
+
+  async findOracleInteractions(period: AnalyticsPeriodType): Promise<OracleAnalyticsRow[]> {
+    return this.prisma.$queryRaw<OracleAnalyticsRow[]>`
+      SELECT
+        metadata->>'action' AS action,
+        metadata->>'categoryId' AS "categoryId",
+        metadata->>'scenarioId' AS "scenarioId",
+        metadata->>'destination' AS destination,
+        count(*)::integer AS count
+      FROM analytics_events
+      WHERE type = ${AnalyticsEventType.OracleInteraction}::"AnalyticsEventType"
+        AND created_at BETWEEN ${period.from} AND ${period.to}
+      GROUP BY 1, 2, 3, 4
+      ORDER BY count DESC, 1, 2, 3, 4
+    `;
   }
 
   async findEvents(

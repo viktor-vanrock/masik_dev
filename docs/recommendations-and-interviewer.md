@@ -82,8 +82,8 @@ Intent `find_existing` — поиск готового, `create_new` — уто�
 | start_chat | conversationId, если продолжаем существующий | chat_started с conversationId |
 | send_message | conversationId, kind, value, необязательный label | Сохранение и передача сообщения |
 | request_recommendations | conversationId, query | recommendation_request_accepted, затем recommendation_result |
-| select_recommendation | recommendationId | recommendation_updated, выбранный Test |
-| reject_recommendation | recommendationId | recommendation_updated и переход к созданию |
+| select_recommendation | recommendationId | Завершает диалог, возвращает ACK и `recommendation_updated` |
+| modify_recommendation | recommendationId | Открывает интервью улучшения в том же диалоге, возвращает ACK и `recommendation_updated` |
 | start_benchmark_creation | conversationId | benchmark_creation_started |
 | regenerate_hypotheses | conversationId | Новая попытка генерации |
 
@@ -91,7 +91,7 @@ Intent `find_existing` — поиск готового, `create_new` — уто�
 
 В браузерной команде recommendations текущий сервер сам выбирает topK=1. Внутренний сервис поддерживает значения 1–20, но это не объявляет параметр topK частью браузерного контракта.
 
-Выбор и отказ имеют защиту от повторов и проверки владельца. Нельзя принять чужую рекомендацию по известному ID. Сообщения одной беседы обрабатываются последовательно, чтобы не перепутать порядок реплик.
+Событие `reject_recommendation` поддерживает прежних клиентов и работает как `modify_recommendation`. Первый выбор проверяется по владельцу и фиксируется для всего диалога. Повтор того же действия возвращает текущий результат. Сообщения одной беседы обрабатываются последовательно, чтобы не перепутать порядок реплик.
 
 ## 5. Что ограничивает нагрузку
 
