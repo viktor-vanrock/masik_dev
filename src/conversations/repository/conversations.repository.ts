@@ -7,10 +7,12 @@ import {
   ConversationStatus,
   Message,
   Prisma,
+  RecommendationStatus,
 } from '@/generated/prisma/client';
 import { stableStringify } from '@/generation/job-contract';
 import { PrismaService } from '@/prisma/prisma.service';
 import { assertMutableConversation, isFrozenConversation, lockConversation } from '../conversation-access';
+import { improvementSource, ImprovementSource } from '../improvement-source';
 import { BriefProgress, ConversationResponseState, messageResponseState, responseOptions } from '../response-state';
 import { ConversationWithMessages, conversationFullInclude } from '../types';
 import {
@@ -210,11 +212,13 @@ export class ConversationsRepository implements IConversationsRepository {
       return this.prisma.$transaction(async (tx) => {
         const conversation = await lockConversation(tx, data.conversationId);
         if (!this.canPersistAgentOutput(conversation, data)) return null;
+        const phase = improvementSource(conversation.improvementSource)?.recommendation;
         await tx.$queryRaw`SELECT id FROM messages WHERE id = ${response.requestId}::uuid FOR UPDATE`;
-        const user = await tx.message.findFirst({ where: { id: response.requestId, conversationId: data.conversationId, role: 'user' } });
+        const user = await tx.message.findFirst({ where: { id: response.requestId, conversationId: data.conversationId, role: 'user',
+          ...(phase ? { createdAt: { gte: new Date(phase.startedAt) } } : {}) } });
         const state = user ? messageResponseState(user) : null;
         if (!state || state.attempt !== response.attempt || 'failed' === state.status) return null;
-        const message = await this.persistMessage(tx, data, !!data.completeDemo && 'DEMO' === conversation.role);
+        const message = await this.persistMessage(tx, data, !!data.completeDemo && 'DEMO' === conversation.role, phase?.startedAt);
         const responseState = false === response.settle ? null
           : await this.completeResponseOn(tx, data.conversationId, response.requestId, response.attempt, 'responded');
         return { ...message, responseState };
@@ -222,13 +226,21 @@ export class ConversationsRepository implements IConversationsRepository {
     }
     return this.prisma.$transaction(async (tx) => {
       const conversation = await lockConversation(tx, data.conversationId);
+      const phase = improvementSource(conversation.improvementSource)?.recommendation;
       return this.canPersistAgentOutput(conversation, data)
-        ? this.persistMessage(tx, data, !!data.completeDemo && 'DEMO' === conversation.role) : null;
+        ? this.persistMessage(tx, data, !!data.completeDemo && 'DEMO' === conversation.role, phase?.startedAt) : null;
     });
   }
 
   private canPersistAgentOutput(conversation: Awaited<ReturnType<typeof lockConversation>>, data: CreateMessageInput): boolean {
-    if (!isFrozenConversation(conversation)) return true;
+    if (!isFrozenConversation(conversation)) {
+      const source = improvementSource(conversation.improvementSource);
+      if (!source?.recommendation || data.response || 'modification_source' === data.optionId) return true;
+      const pending = (conversation.agentContext as Prisma.JsonObject | null)?.pending_output;
+      return !!data.id && Array.isArray(pending) && pending.some(
+        (value) => (value as Prisma.JsonObject | null)?.eventId === data.id
+      );
+    }
     // The first ready checkpoint precedes its correlated terminal result/outbox acknowledgement.
     const options = data.options as Record<string, unknown> | null | undefined;
     const context = conversation.agentContext as Prisma.JsonObject | null;
@@ -243,13 +255,16 @@ export class ConversationsRepository implements IConversationsRepository {
       });
   }
 
-  private async persistMessage(db: Prisma.TransactionClient, data: CreateMessageInput, completeDemo = false): Promise<Message> {
+  private async persistMessage(
+    db: Prisma.TransactionClient, data: CreateMessageInput, completeDemo = false, phaseStartedAt?: string
+  ): Promise<Message> {
     const message = {
       ...(data.id ? { id: data.id } : {}),
       conversationId: data.conversationId,
       role: data.role,
       kind: data.kind,
       content: data.content,
+      ...(phaseStartedAt ? { createdAt: new Date(Math.max(Date.now(), Date.parse(phaseStartedAt))) } : {}),
       optionId: data.optionId ?? null,
       interviewState: data.interviewState ?? Prisma.DbNull,
       options:
@@ -272,24 +287,38 @@ export class ConversationsRepository implements IConversationsRepository {
     return created;
   }
 
-  async createUserResponse(data: CreateMessageInput & { id: string; userId: string }) {
+  async createUserResponse(data: CreateMessageInput & { id: string; userId: string; expectedPhase?: string | null }) {
     return this.prisma.$transaction(async (tx) => {
       // Serialize sends for one owner/conversation before inserting a new user turn.
-      assertMutableConversation(await lockConversation(tx, data.conversationId, data.userId));
+      const conversation = await lockConversation(tx, data.conversationId, data.userId);
+      assertMutableConversation(conversation);
+      const phase = improvementSource(conversation.improvementSource)?.recommendation;
+      if (data.expectedPhase !== undefined && data.expectedPhase !== (phase?.id ?? null)) {
+        throw new ConflictException('Диалог перешёл к другой задаче');
+      }
       const existing = await tx.message.findUnique({ where: { id: data.id } });
       if (existing) {
         const responseState = messageResponseState(existing);
-        if (!responseState || existing.conversationId !== data.conversationId || existing.kind !== data.kind ||
+        if (!responseState || existing.conversationId !== data.conversationId ||
+            (phase && existing.createdAt < new Date(phase.startedAt)) || existing.kind !== data.kind ||
             existing.content !== data.content || existing.optionId !== (data.optionId ?? null)) {
           throw new ConflictException('Message ID has already been used for another request');
         }
         return { message: existing, responseState, created: false };
       }
       const latestUser = await tx.message.findFirst({
-        where: { conversationId: data.conversationId, role: 'user' }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        where: { conversationId: data.conversationId, role: 'user', ...(phase ? { createdAt: { gte: new Date(phase.startedAt) } } : {}) },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       });
       if (latestUser && 'pending' === messageResponseState(latestUser)?.status) {
         throw new ConflictException('Wait for the pending reply before sending another message');
+      }
+      if (phase && !latestUser) {
+        const greeting = await tx.message.findFirst({ where: {
+          conversationId: data.conversationId, role: 'agent', kind: 'question', optionId: 'modification_source',
+          createdAt: { gte: new Date(phase.startedAt) },
+        }, select: { id: true } });
+        if (!greeting) throw new ConflictException('Дождитесь первого вопроса об улучшении теста');
       }
       const responseState: ConversationResponseState = {
         requestId: data.id, userMessageId: data.id, status: 'pending', attempt: 1, error: null, updatedAt: new Date().toISOString(),
@@ -297,7 +326,7 @@ export class ConversationsRepository implements IConversationsRepository {
       const message = await tx.message.create({ data: {
         id: data.id, conversationId: data.conversationId, role: 'user', kind: data.kind,
         content: data.content, optionId: data.optionId ?? null, options: responseOptions(responseState),
-        createdAt: new Date(Math.max(Date.now(), (latestUser?.createdAt.getTime() ?? 0) + 1)),
+        createdAt: new Date(Math.max(Date.now(), (latestUser?.createdAt.getTime() ?? 0) + 1, phase ? Date.parse(phase.startedAt) : 0)),
       } });
       await tx.conversation.update({
         where: { id: data.conversationId },
@@ -344,8 +373,10 @@ export class ConversationsRepository implements IConversationsRepository {
       const owned = await lockConversation(tx, conversationId, userId);
       assertMutableConversation(owned);
       if ('abandoned' === owned.status) throw new ConflictException('This conversation cannot accept a retry');
+      const phase = improvementSource(owned.improvementSource)?.recommendation;
       const latestUser = await tx.message.findFirst({
-        where: { conversationId, role: 'user' }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        where: { conversationId, role: 'user', ...(phase ? { createdAt: { gte: new Date(phase.startedAt) } } : {}) },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       });
       const previous = latestUser ? messageResponseState(latestUser) : null;
       if (latestUser?.id !== userMessageId || !previous) {
@@ -406,12 +437,21 @@ export class ConversationsRepository implements IConversationsRepository {
     return this.prisma.$transaction(async (tx) => {
       const current = await lockConversation(tx, id);
       const previous = current.agentContext as Prisma.JsonObject | null;
+      const source = improvementSource(current.improvementSource);
+      const phase = source?.recommendation;
+      if (source?.recommendation) {
+        const modification = context.modification as Prisma.JsonObject | null;
+        if (modification?.sourceTestId !== source.testId || modification?.sourceRevision !== source.revision) {
+          throw new ConflictException({ code: 'stale_agent_context', message: 'Context belongs to a previous conversation phase' });
+        }
+      }
       const revision = context.revision;
       if (revision !== undefined && (!Number.isSafeInteger(revision) || Number(revision) < 0)) {
         throw new BadRequestException('Context revision must be a non-negative safe integer');
       }
       const latest = await tx.message.findFirst({
-        where: { conversationId: id, role: 'user' }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        where: { conversationId: id, role: 'user', ...(phase ? { createdAt: { gte: new Date(phase.startedAt) } } : {}) },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       });
       const response = latest ? messageResponseState(latest) : null;
       const uncorrelated = null == context.request_id && null == context.attempt;
@@ -463,29 +503,43 @@ export class ConversationsRepository implements IConversationsRepository {
     });
   }
 
-  async completeWithRecommendation(
-    id: string,
-    testId: string
-  ): Promise<boolean> {
-    return this.prisma.$transaction(async (transaction) => {
-      assertMutableConversation(await lockConversation(transaction, id));
-      const transition = await transaction.conversation.updateMany({
-        where: { id, status: { not: ConversationStatus.completed } },
-        data: { status: ConversationStatus.completed },
-      });
-      if (0 === transition.count) return false;
+  async chooseRecommendation({ id, conversationId, userId, action, source }: {
+    id: string; conversationId: string; userId: string; action: 'confirm' | 'modify'; source?: ImprovementSource;
+  }) {
+    return this.prisma.$transaction(async (tx) => {
+      const locked = await lockConversation(tx, conversationId, userId);
+      const recommendation = await tx.recommendation.findFirst({ where: { id, conversationId } });
+      if (!recommendation) throw new NotFoundException('Recommendation was not found');
+      const phase = improvementSource(locked.improvementSource)?.recommendation;
+      if (RecommendationStatus.selected === recommendation.status &&
+        ('modify' === action ? phase?.id === id : 'completed' === locked.status && !phase && 'find_existing' === locked.intent)) {
+        const conversation = await tx.conversation.findUniqueOrThrow({ where: { id: conversationId } });
+        return { recommendation, conversation, transitioned: false };
+      }
+      assertMutableConversation(locked);
+      if ((locked.status !== 'active' && locked.status !== 'awaiting_choice') || 'create_new' === locked.intent ||
+        locked.improvementSource != null || recommendation.status !== RecommendationStatus.pending) {
+        throw new ConflictException('Выбор в этом диалоге уже сделан');
+      }
 
-      await transaction.message.create({
-        data: {
-          conversationId: id,
-          role: 'user',
-          kind: 'recommendation_selected',
-          content: testId,
-          options: Prisma.JsonNull,
-        },
-      });
-
-      return true;
+      const lastUser = await tx.message.findFirst({ where: { conversationId, role: 'user' },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] });
+      const response = lastUser && messageResponseState(lastUser);
+      if ('pending' === response?.status) {
+        await this.completeResponseOn(tx, conversationId, response.requestId, response.attempt, 'responded');
+      }
+      let data: Prisma.ConversationUpdateInput = { status: 'completed', intent: 'find_existing' };
+      if ('modify' === action) {
+        if (!source || source.testId !== recommendation.testId) throw new ConflictException('Benchmark source is unavailable');
+        const lastMessage = await tx.message.findFirst({ where: { conversationId }, orderBy: { createdAt: 'desc' },
+          select: { createdAt: true } });
+        const startedAt = new Date(Math.max(Date.now(), (lastMessage?.createdAt.getTime() ?? 0) + 1)).toISOString();
+        data = { status: 'active', intent: 'create_new', agentContext: Prisma.DbNull,
+          improvementSource: { ...source, recommendation: { id, startedAt } } };
+      }
+      const conversation = await tx.conversation.update({ where: { id: conversationId }, data });
+      const chosen = await tx.recommendation.update({ where: { id }, data: { status: RecommendationStatus.selected } });
+      return { recommendation: chosen, conversation, transitioned: true };
     });
   }
 

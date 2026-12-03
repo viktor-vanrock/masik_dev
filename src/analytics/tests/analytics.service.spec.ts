@@ -13,6 +13,7 @@ describe('AnalyticsService', () => {
     findEventsByDay: jest.fn(),
     findTopBenchmarks: jest.fn(),
     findTopBenchmarkTests: jest.fn(),
+    findOracleInteractions: jest.fn(),
     findEvents: jest.fn(),
   };
   const service = new AnalyticsService(repository);

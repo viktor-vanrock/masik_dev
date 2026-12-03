@@ -3,6 +3,7 @@ export const AnalyticsEventType = {
   BenchmarkTestView: 'benchmark_test_view',
   CatalogSearch: 'catalog_search',
   FilterUsage: 'filter_usage',
+  OracleInteraction: 'oracle_interaction',
 } as const;
 
 export type AnalyticsEventType =

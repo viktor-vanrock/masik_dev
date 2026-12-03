@@ -11,6 +11,7 @@ export type ImprovementSource = {
   examples: BenchmarkType['examples'];
   references: BenchmarkType['references'];
   taskProperties: Prisma.InputJsonObject;
+  recommendation?: { id: string; startedAt: string };
 };
 
 export function improvementSource(value: unknown): ImprovementSource | null {

@@ -320,40 +320,6 @@ describe('ConversationsRepository', () => {
     });
   });
 
-  it('atomically completes a conversation and records selection once', async () => {
-    conversation.updateMany.mockResolvedValue({ count: 1 });
-    message.create.mockResolvedValue({ id: 'message-id' });
-
-    await expect(
-      repository.completeWithRecommendation('conversation-id', 'benchmark-id')
-    ).resolves.toBe(true);
-
-    expect(conversation.updateMany).toHaveBeenCalledWith({
-      where: {
-        id: 'conversation-id',
-        status: { not: ConversationStatus.completed },
-      },
-      data: { status: ConversationStatus.completed },
-    });
-    expect(message.create).toHaveBeenCalledWith({
-      data: expect.objectContaining({
-        conversationId: 'conversation-id',
-        kind: 'recommendation_selected',
-        content: 'benchmark-id',
-      }),
-    });
-  });
-
-  it('does not duplicate selection after the conversation is completed', async () => {
-    conversation.updateMany.mockResolvedValue({ count: 0 });
-
-    await expect(
-      repository.completeWithRecommendation('conversation-id', 'benchmark-id')
-    ).resolves.toBe(false);
-
-    expect(message.create).not.toHaveBeenCalled();
-  });
-
   it('atomically claims benchmark creation and records one rejection', async () => {
     conversation.updateMany.mockResolvedValue({ count: 1 });
     message.create.mockResolvedValue({ id: 'message-id' });
@@ -390,7 +356,6 @@ describe('ConversationsRepository', () => {
     conversation.findFirst.mockResolvedValue({ id: 'conversation-id', userId: 'owner-id' });
     await expect(repository.updateStatus('conversation-id', ConversationStatus.active)).rejects.toMatchObject({ status: 409 });
     await expect(repository.updateIntent('conversation-id', null)).rejects.toMatchObject({ status: 409 });
-    await expect(repository.completeWithRecommendation('conversation-id', 'test')).rejects.toMatchObject({ status: 409 });
     await expect(repository.beginBenchmarkCreation('conversation-id', null)).rejects.toMatchObject({ status: 409 });
     await expect(repository.update('conversation-id', 'owner-id', { title: 'Changed' })).rejects.toMatchObject({ status: 409 });
     expect(conversation.update).not.toHaveBeenCalled();

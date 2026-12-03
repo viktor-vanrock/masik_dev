@@ -3,6 +3,7 @@ enum AnalyticsEventType {
   benchmark_test_view
   catalog_search
   filter_usage
+  oracle_interaction
 }
 
 model AnalyticsEvent {

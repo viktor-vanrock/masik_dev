@@ -162,7 +162,7 @@ export class UsersService {
   private throwUserWriteError(error: unknown): never {
     if (error instanceof Prisma.PrismaClientKnownRequestError && 'P2002' === error.code) {
       const driverError = error.meta?.driverAdapterError as {
-        cause?: { constraint?: { fields?: string[] } };
+        cause?: { constraint?: { fields?: string[]; index?: string } };
       } | undefined;
       // Prisma's PostgreSQL adapter stores the violated fields in its driver error.
       const fields = error.meta?.target ?? driverError?.cause?.constraint?.fields;
@@ -172,6 +172,12 @@ export class UsersService {
           this.logger.warn(`User write conflict: field="${field}"`);
           throw new UserAlreadyExistsException(field);
         }
+      }
+      const index = driverError?.cause?.constraint?.index;
+      if ('users_email_key' === index || 'users_username_key' === index) {
+        const field = 'users_email_key' === index ? 'email' : 'username';
+        this.logger.warn(`User write conflict: field="${field}"`);
+        throw new UserAlreadyExistsException(field);
       }
     }
     throw error;

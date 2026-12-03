@@ -8,6 +8,7 @@ import {
   AnalyticsPeriodType,
   BenchmarkTestViewsStatType,
   BenchmarkViewsStatType,
+  OracleAnalyticsRow,
 } from '../types';
 
 export abstract class IAnalyticsRepository {
@@ -50,6 +51,8 @@ export abstract class IAnalyticsRepository {
     period: AnalyticsPeriodType,
     limit: number
   ): Promise<BenchmarkTestViewsStatType[]>;
+
+  abstract findOracleInteractions(period: AnalyticsPeriodType): Promise<OracleAnalyticsRow[]>;
 
   abstract findEvents(
     query: AnalyticsEventsQueryDto,

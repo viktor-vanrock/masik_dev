@@ -12,11 +12,9 @@ import { WsJwtAuthGuard } from '@/auth/jwt/ws-jwt-auth.guard';
 import { WsCurrentUser } from '@/common/decorators/wsCurrentUser.decorator';
 import { AgentMessageType } from '@/common/enums/agentMessageType.enum';
 import { WsEvent } from '@/common/enums/wsEvents.enum';
-import { RecommendationStatus } from '@/generated/prisma/enums';
 import { HypothesisGenerationWithHypotheses } from '@/hypotheses/types';
 import { RecommendationActionDto } from '@/recommendations/dto/recommendationAction.dto';
-import { RecommendationsService } from '@/recommendations/recommendations.service';
-import { ConversationsService } from './conversations.service';
+import { ConversationsService, RecommendationChoice } from './conversations.service';
 import { RegenerateHypothesesDto } from './dto/regenerateHypotheses.dto';
 import { RequestRecommendationsDto } from './dto/requestRecommendations.dto';
 import { RetryResponseDto } from './dto/retryResponse.dto';
@@ -41,7 +39,6 @@ export class ConversationsGateway implements
 
   constructor(
     private readonly service: ConversationsService,
-    private readonly recommendationsService: RecommendationsService,
     private readonly wsJwtAuthGuard: WsJwtAuthGuard
   ) {}
 
@@ -185,35 +182,8 @@ export class ConversationsGateway implements
     @ConnectedSocket() client: Socket,
     @WsCurrentUser() user: RequestUser,
     @MessageBody() body: RecommendationActionDto
-  ): Promise<void> {
-    try {
-      this.logger.log(
-        `Selecting recommendation: id="${body.recommendationId}" clientId="${client.id}"`
-      );
-
-      const recommendation = await this.recommendationsService.findByIdForUser(
-        body.recommendationId,
-        user.id
-      );
-      this.bindSocket(client, recommendation.conversationId);
-
-      const update = await this.recommendationsService.updateStatus({
-        id: body.recommendationId,
-        userId: user.id,
-        status: RecommendationStatus.selected,
-      });
-
-      await this.emitToSubscribers(client, update.recommendation.conversationId, WsEvent.RecommendationUpdated, update.recommendation);
-      if (!update.transitioned) return;
-      await this.service.sendUserMessage({
-        userId: user.id, conversationId: recommendation.conversationId,
-        kind: 'recommendation_selected', value: recommendation.testId,
-        onAgent: (payload) => this.pushAgentMessage(client, payload),
-        onHypotheses: (generation) => this.pushHypothesesGenerated(client, generation),
-      });
-    } catch (error) {
-      this.handleError(client, error, 'Failed to select recommendation');
-    }
+  ) {
+    return this.chooseRecommendation(client, user, body, 'confirm');
   }
 
   @SubscribeMessage(WsEvent.RejectRecommendation)
@@ -221,38 +191,34 @@ export class ConversationsGateway implements
     @ConnectedSocket() client: Socket,
     @WsCurrentUser() user: RequestUser,
     @MessageBody() body: RecommendationActionDto
-  ): Promise<void> {
+  ) {
+    return this.chooseRecommendation(client, user, body, 'modify');
+  }
+
+  @SubscribeMessage(WsEvent.ModifyRecommendation)
+  async onModifyRecommendation(
+    @ConnectedSocket() client: Socket,
+    @WsCurrentUser() user: RequestUser,
+    @MessageBody() body: RecommendationActionDto
+  ) {
+    return this.chooseRecommendation(client, user, body, 'modify');
+  }
+
+  private async chooseRecommendation(
+    client: Socket, user: RequestUser, body: RecommendationActionDto, action: RecommendationChoice['action']
+  ) {
     try {
-      this.logger.log(
-        `Rejecting recommendation: id="${body.recommendationId}" clientId="${client.id}"`
-      );
-
-      const recommendation = await this.recommendationsService.findByIdForUser(
-        body.recommendationId,
-        user.id
-      );
-      this.bindSocket(client, recommendation.conversationId);
-
-      const update = await this.recommendationsService.updateStatus({
-        id: body.recommendationId,
-        userId: user.id,
-        status: RecommendationStatus.rejected,
-      });
-
-      await this.emitToSubscribers(client, update.recommendation.conversationId, WsEvent.RecommendationUpdated, update.recommendation);
-
-      if (!update.transitioned) return;
-      await this.service.sendUserMessage({
-        userId: user.id,
-        conversationId: recommendation.conversationId,
-        kind: 'recommendation_rejected', value: recommendation.testId,
+      const recommendation = await this.service.chooseRecommendation({
+        recommendationId: body.recommendationId, userId: user.id, action,
         onAgent: (payload) => this.pushAgentMessage(client, payload),
-        onHypotheses: (generation) =>
-          this.pushHypothesesGenerated(client, generation),
+        onHypotheses: (generation) => this.pushHypothesesGenerated(client, generation),
+        onResponseState: (payload) => this.pushResponseState(client, payload),
       });
-
+      this.bindSocket(client, recommendation.conversationId);
+      await this.emitToSubscribers(client, recommendation.conversationId, WsEvent.RecommendationUpdated, recommendation);
+      return { ok: true as const, ...recommendation };
     } catch (error) {
-      this.handleError(client, error, 'Failed to reject recommendation');
+      return { ok: false as const, message: this.handleError(client, error, 'Не удалось сохранить выбор') };
     }
   }
 
@@ -375,11 +341,12 @@ export class ConversationsGateway implements
     void this.emitToSubscribers(client, generation.conversationId, WsEvent.HypothesesGenerated, generation);
   }
 
-  private handleError(client: Socket, error: unknown, fallback: string): void {
+  private handleError(client: Socket, error: unknown, fallback: string): string {
     const message =
       error instanceof Error && error.message ? error.message : fallback;
     this.logger.error(`${fallback}: ${message}`);
     client.emit(WsEvent.Error, { message });
+    return message;
   }
 
 }

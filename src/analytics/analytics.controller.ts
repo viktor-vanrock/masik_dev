@@ -25,6 +25,7 @@ import { AnalyticsEventsQueryDto } from './dto/analytics-events-query.dto';
 import { AnalyticsTopQueryDto } from './dto/analytics-top-query.dto';
 import { TrackBenchmarkViewDto } from './dto/track-benchmark-view.dto';
 import { TrackCatalogEventDto } from './dto/track-catalog-event.dto';
+import { TrackOracleEventDto } from './dto/track-oracle-event.dto';
 import { AnalyticsTrackingContextType } from './types';
 import type { RequestUser } from '@/common/types/request.type';
 import type { Request as ExpressRequest } from 'express';
@@ -36,6 +37,7 @@ type MaybeAuthenticatedRequest = ExpressRequest & { user?: RequestUser };
 @ApiExtraModels(
   TrackBenchmarkViewDto,
   TrackCatalogEventDto,
+  TrackOracleEventDto,
   AnalyticsDateRangeQueryDto,
   AnalyticsTopQueryDto,
   AnalyticsEventsQueryDto
@@ -80,6 +82,23 @@ export class AnalyticsController {
       body,
       this.toTrackingContext(req, body.sessionId)
     );
+  }
+
+  @Public()
+  @Post('oracle-events')
+  @HttpCode(HttpStatus.CREATED)
+  @ApiOperation({ summary: 'Track an interaction with the landing oracle' })
+  @ApiCreatedResponse({ description: 'Oracle interaction was created' })
+  async trackOracleEvent(@Body() body: TrackOracleEventDto) {
+    return this.analyticsService.trackOracleEvent(body);
+  }
+
+  @Roles(Role.Admin, Role.SuperUser)
+  @Get('oracle-overview')
+  @ApiOperation({ summary: 'Get oracle interaction counts by action, category, scenario and destination' })
+  @ApiOkResponse({ description: 'Aggregated oracle interaction counts' })
+  async getOracleOverview(@Query() query: AnalyticsDateRangeQueryDto) {
+    return this.analyticsService.getOracleOverview(query);
   }
 
   @Roles(Role.Admin, Role.SuperUser)

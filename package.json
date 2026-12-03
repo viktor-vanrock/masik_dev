@@ -67,7 +67,7 @@
     "passport-local": "^1.0.0",
     "pg": "^8.21.0",
     "reflect-metadata": "^0.2.0",
-    "ws": "^8.21.0"
+    "ws": "^8.23.1"
   },
   "devDependencies": {
     "@electric-sql/pglite": "^0.4.1",
@@ -151,6 +151,12 @@
     "moduleNameMapper": {
       "^@/(.*)$": "<rootDir>/$1",
       "^(\\.{1,2}/.*)\\.js$": "$1"
+    }
+  },
+  "overrides": {
+    "ws": "$ws",
+    "@prisma/config": {
+      "effect": "^3.22.1"
     }
   }
 }

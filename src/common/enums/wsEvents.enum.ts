@@ -18,6 +18,7 @@ export enum WsEvent {
 
   // действия с полученными рекомендациями
   SelectRecommendation = 'select_recommendation',
+  ModifyRecommendation = 'modify_recommendation',
   RejectRecommendation = 'reject_recommendation',
   RecommendationUpdated = 'recommendation_updated',
 

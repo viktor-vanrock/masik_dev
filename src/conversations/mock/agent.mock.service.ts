@@ -10,6 +10,7 @@ import {
   AgentOutgoingPayload,
   HistoryEntry,
 } from '../types';
+import type { ImprovementSource } from '../improvement-source';
 
 const SessionStep = {
   AwaitInit: 'await_init',
@@ -17,6 +18,7 @@ const SessionStep = {
   AwaitDomain: 'await_domain',
   AwaitDifficulty: 'await_difficulty',
   AwaitDatasetSize: 'await_dataset_size',
+  AwaitSourceRevision: 'await_source_revision',
   AwaitRevisionConfirmation: 'await_revision_confirmation',
   AwaitRevision: 'await_revision',
   Producing: 'producing',
@@ -26,6 +28,7 @@ const SessionStep = {
 type SessionState = Pick<SessionStateAgentWsService, 'emitter'> & {
   step: typeof SessionStep[keyof typeof SessionStep];
   revisionSourceText?: string;
+  source?: ImprovementSource;
   productionTimer?: ReturnType<typeof setTimeout>;
   productionExamples?: Array<{ input: string; expectedOutput: string }>;
   requestId?: string;
@@ -83,7 +86,9 @@ export class AgentMockService implements IAgentService {
       );
       return;
     }
-    setImmediate(() => this.handle(conversationId, data));
+    setImmediate(() => {
+      if (this.sessions.get(conversationId) === session) this.handle(conversationId, data);
+    });
   }
 
   close(conversationId: string): void {
@@ -106,6 +111,7 @@ export class AgentMockService implements IAgentService {
       if ('init' === data.type) {
         session.requestId = data.requestId;
         session.attempt = data.attempt;
+        session.source = data.mockSource;
         session.readonlyInit = false === data.resume && data.history.length > 0;
         this.handleInit(conversationId, data.history, session);
         session.readonlyInit = false;
@@ -144,6 +150,22 @@ export class AgentMockService implements IAgentService {
         session.revisionSourceText = initialRequest.content.label;
       }
       if (!session.readonlyInit) this.finishMockProduction(conversationId, session);
+      return;
+    }
+    if (session.source) {
+      const firstChange = history.find((entry) => 'user' === entry.role &&
+        (entry.content.kind === MessageKind.text || entry.content.kind === MessageKind.option));
+      if ('user' === firstChange?.role && 'label' in firstChange.content) {
+        session.revisionSourceText = this.sourceRevisionText(session.source, firstChange.content.label);
+        session.step = history.some((entry) => 'agent' === entry.role && entry.content.label.startsWith('MOCK_GENERATED_EXAMPLES:'))
+          ? SessionStep.AwaitRevision : SessionStep.AwaitRevisionConfirmation;
+        if (session.step === SessionStep.AwaitRevisionConfirmation) {
+          this.emit(conversationId, this.revisionSummary(session.revisionSourceText));
+        }
+      } else {
+        session.step = SessionStep.AwaitSourceRevision;
+        this.emit(conversationId, this.sourceQuestion(session.source));
+      }
       return;
     }
     const revisionRequest = history.findLast((entry) =>
@@ -213,6 +235,13 @@ export class AgentMockService implements IAgentService {
       MessageKind.recommendation_selected === data.content.kind ||
       MessageKind.recommendation_rejected === data.content.kind
     ) {
+      return;
+    }
+
+    if (session.step === SessionStep.AwaitSourceRevision && session.source && 'label' in data.content) {
+      session.step = SessionStep.AwaitRevisionConfirmation;
+      session.revisionSourceText = this.sourceRevisionText(session.source, data.content.label);
+      this.emit(conversationId, this.revisionSummary(session.revisionSourceText));
       return;
     }
 
@@ -292,6 +321,40 @@ export class AgentMockService implements IAgentService {
         options: null,
       },
     };
+  }
+
+  private sourceQuestion(source: ImprovementSource): AgentMessagePayload {
+    return {
+      type: AgentMessageType.Question,
+      isFinal: false,
+      content: {
+        kind: 'question',
+        questionKey: 'modification_source',
+        label: `Улучшаем тест «${source.name}». Известные свойства уже добавлены в спецификацию. Что нужно изменить? Остальные свойства сохраним.`,
+        interviewState: source.specification,
+        options: [
+          { id: 'modify-difficulty', label: 'Изменить сложность' },
+          { id: 'modify-format', label: 'Изменить формат заданий' },
+          { id: 'modify-evaluation', label: 'Изменить критерии оценки' },
+        ],
+      },
+    };
+  }
+
+  private sourceRevisionText(source: ImprovementSource, change: string): string {
+    const { scope, language, difficulty, evaluation, output_format: outputFormat } = source.specification;
+    return [
+      `Улучшение бенчмарка «${source.name}»`,
+      `Что изменить: ${change}`,
+      '',
+      `Тест: ${source.name}`,
+      `Описание: ${source.description}`,
+      `Домены: ${scope ?? ''}`,
+      `Язык: ${language ?? ''}`,
+      `Сложность: ${difficulty ?? ''}`,
+      `Метрики: ${evaluation ?? ''}`,
+      `Формат ответа: ${outputFormat ?? ''}`,
+    ].join('\n');
   }
 
   private revisionSummary(text: string, correction?: string): AgentMessagePayload {

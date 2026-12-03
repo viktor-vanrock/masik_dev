@@ -1,5 +1,6 @@
 import { INestApplication } from '@nestjs/common';
 import { ConversationsService } from '@/conversations/conversations.service';
+import { IConversationsRepository } from '@/conversations/repository/conversations.repository.interface';
 import {
   ConversationIntent,
   ConversationStatus,
@@ -60,32 +61,14 @@ describe('Conversation actions idempotency (e2e)', () => {
 
   it('applies duplicate concurrent selection exactly once', async () => {
     const seeded = await seedRecommendation();
-    const select = async () => {
-      const update = await recommendations.updateStatus({
-        id: seeded.recommendation.id,
-        status: RecommendationStatus.selected,
-      });
-      await conversations.acceptRecommendation(
-        seeded.conversation.id,
-        seeded.recommendation.testId
-      );
-      return update;
-    };
+    const repository = app.get(IConversationsRepository);
+    const select = () => repository.chooseRecommendation({
+      id: seeded.recommendation.id, conversationId: seeded.conversation.id, userId: seeded.owner.id, action: 'confirm',
+    });
 
     const results = await Promise.all([select(), select()]);
-
-    expect(results.map((result) => result.transitioned).sort()).toEqual([
-      false,
-      true,
-    ]);
-    await expect(
-      prisma.message.count({
-        where: {
-          conversationId: seeded.conversation.id,
-          kind: MessageKind.recommendation_selected,
-        },
-      })
-    ).resolves.toBe(1);
+    expect(results.map((result) => result.transitioned).sort()).toEqual([false, true]);
+    await expect(prisma.message.count({ where: { conversationId: seeded.conversation.id } })).resolves.toBe(0);
     await expect(
       prisma.conversation.findUniqueOrThrow({
         where: { id: seeded.conversation.id },

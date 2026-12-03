@@ -12,6 +12,21 @@ export class ConversationImprovementService {
   async create(userId: string, testId: string, requestId: string) {
     const existing = await this.findExisting(userId, testId, requestId);
     if (existing) return existing;
+    const source = await this.loadPublishedSource(testId);
+    try {
+      return await this.prisma.conversation.create({ data: {
+        id: requestId, userId, intent: 'create_new', title: `Улучшение ${source.name}`.slice(0, 255),
+        improvementSource: source,
+      } });
+    } catch (error) {
+      if (!(error instanceof Prisma.PrismaClientKnownRequestError) || 'P2002' !== error.code) throw error;
+      const duplicate = await this.findExisting(userId, testId, requestId);
+      if (!duplicate) throw error;
+      return duplicate;
+    }
+  }
+
+  async loadPublishedSource(testId: string): Promise<ImprovementSource> {
     const projection = await this.prisma.catalogTestProjection.findUnique({ where: { testId } });
     const test = await this.catalog.findById(testId, BenchmarkTestReadScope.Public);
     if (!projection || !test || projection.deletedAt) throw new NotFoundException('Source Test was not found');
@@ -26,17 +41,7 @@ export class ConversationImprovementService {
       taskProperties: snapshot as Prisma.InputJsonObject ?? {},
     };
     if (Buffer.byteLength(JSON.stringify(source), 'utf8') > 200_000) throw new PayloadTooLargeException('Source Test exceeds supported context size');
-    try {
-      return await this.prisma.conversation.create({ data: {
-        id: requestId, userId, intent: 'create_new', title: `Улучшение ${test.name}`.slice(0, 255),
-        improvementSource: source,
-      } });
-    } catch (error) {
-      if (!(error instanceof Prisma.PrismaClientKnownRequestError) || 'P2002' !== error.code) throw error;
-      const duplicate = await this.findExisting(userId, testId, requestId);
-      if (!duplicate) throw error;
-      return duplicate;
-    }
+    return source;
   }
 
   private async findExisting(userId: string, testId: string, requestId: string) {
