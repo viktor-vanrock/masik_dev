@@ -58,8 +58,8 @@ describe('User conflict responses with PostgreSQL constraints', () => {
     await db.exec(readFileSync(resolve('prisma/migrations/20261101010000_add_demo_role/migration.sql'), 'utf8'));
     pool = new Pool();
     // Run the real Prisma PostgreSQL adapter against an isolated in-memory database.
-    pool.query = (async (query: { text: string }, values: unknown[]) => {
-      const result = await db.query<Record<string, unknown>>(query.text, values);
+    pool.query = (async (query: { text: string; values?: unknown[] }, values?: unknown[]) => {
+      const result = await db.query<Record<string, unknown>>(query.text, query.values ?? values);
       return {
         fields: result.fields,
         rows: result.rows.map((row) => result.fields.map((field) => {
